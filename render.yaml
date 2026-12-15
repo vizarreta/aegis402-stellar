@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: aegis402-stellar
+    runtime: node
+    plan: free
+    buildCommand: npm run setup
+    startCommand: npm start
+    envVars:
+      - key: STELLAR_RPC_URL
+        value: https://soroban-testnet.stellar.org
+      - key: AEGIS_CONTRACT_ID
+        value: CAUR3SXO47JAPHRYBS4QNTQ4GHODOC5MG6M5VMEIQFZSSIQOBG5PPL7T
+      - key: XLM_SAC_ID
+        value: CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC
+      - key: MERCHANT_OK_G
+        value: GAO32B5ZIZZTXA2FPEDSNRQGNOSJDJ27ZN7W2O3UBDD5ENU2IM2EKMSB
+      - key: MERCHANT_BAD_G
+        value: GASGTUDB4D6DHITEZZTITTZICNVC6EWS7OHGTEU7SUBJGWUEIFY2KJ3R
+      - key: OWNER_SECRET
+        sync: false
+      - key: AGENT_SECRET
+        sync: false

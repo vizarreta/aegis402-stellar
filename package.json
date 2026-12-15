@@ -1,0 +1,16 @@
+{
+  "name": "aegis402-stellar",
+  "version": "1.0.0",
+  "private": true,
+  "description": "On-chain treasury firewall, MCP server, and live RPC indexer for AI agents on Stellar",
+  "scripts": {
+    "setup": "npm --prefix agent-cli install",
+    "start": "npx --prefix agent-cli tsx dashboard/server.ts",
+    "demo": "npx --prefix agent-cli tsx agent-cli/src/demo-x402.ts",
+    "mcp": "npx --prefix agent-cli tsx agent-cli/src/mcp-server.ts",
+    "test:mcp": "npx --prefix agent-cli tsx agent-cli/src/test-mcp.ts"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

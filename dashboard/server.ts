@@ -212,7 +212,7 @@ function recordEntry(entry: ActivityEntry) {
   saveLogs(activityLog);
 }
 
-const PORT = Number(process.env.DASHBOARD_PORT || 3000);
+const PORT = Number(process.env.PORT || process.env.DASHBOARD_PORT || 3000);
 
 const httpServer = http.createServer(async (req, res) => {
   const url = (req.url || "/").split("?")[0];
