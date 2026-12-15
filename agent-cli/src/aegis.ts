@@ -241,3 +241,5 @@ export async function agentPayMerchant(merchantG: string, amountStroops: bigint)
     feePayer: agentKeypair,
   });
 }
+
+export { Address, Contract, Networks, TransactionBuilder, rpc, scValToNative } from "@stellar/stellar-sdk";

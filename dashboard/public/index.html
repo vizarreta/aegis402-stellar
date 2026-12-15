@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Aegis402 — On-Chain AI Agent Treasury Firewall</title>
+  <style>
+    :root {
+      --bg: #0b0f17; --card: #131a26; --border: #232f45;
+      --text: #e6edf7; --muted: #8b9bb4; --accent: #38bdf8;
+      --green: #22c55e; --red: #ef4444; --amber: #f59e0b;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 24px; }
+    .container { max-width: 1120px; margin: 0 auto; }
+    header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 24px; }
+    h1 { margin: 0; font-size: 1.5rem; display: flex; align-items: center; gap: 10px; }
+    .badge { font-size: 0.75rem; padding: 4px 10px; border-radius: 999px; font-weight: 600; }
+    .badge-ok { background: rgba(34,197,94,.15); color: var(--green); border: 1px solid rgba(34,197,94,.4); }
+    .badge-paused { background: rgba(239,68,68,.15); color: var(--red); border: 1px solid rgba(239,68,68,.4); }
+    .badge-net { background: rgba(56,189,248,.12); color: var(--accent); border: 1px solid rgba(56,189,248,.3); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 16px; margin-bottom: 20px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px; }
+    .label { color: var(--muted); font-size: 0.8rem; text-transform: uppercase; letter-spacing: .04em; }
+    .value { font-size: 1.6rem; font-weight: 700; margin-top: 6px; }
+    .sub { color: var(--muted); font-size: 0.82rem; margin-top: 4px; }
+    .bar { height: 8px; background: #1e293b; border-radius: 99px; overflow: hidden; margin-top: 10px; }
+    .bar-fill { height: 100%; background: linear-gradient(90deg, var(--accent), var(--green)); transition: width .3s; }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+    button { cursor: pointer; border: 1px solid var(--border); background: #1b2538; color: var(--text); padding: 10px 14px; border-radius: 8px; font-weight: 600; font-size: 0.88rem; transition: .15s; }
+    button:hover:not(:disabled) { border-color: var(--accent); transform: translateY(-1px); }
+    button:disabled { opacity: 0.5; cursor: wait; }
+    .btn-green { border-color: rgba(34,197,94,.5); background: rgba(34,197,94,.12); color: #86efac; }
+    .btn-red { border-color: rgba(239,68,68,.5); background: rgba(239,68,68,.12); color: #fca5a5; }
+    .btn-amber { border-color: rgba(245,158,11,.5); background: rgba(245,158,11,.12); color: #fcd34d; }
+    .split { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 20px; }
+    @media (max-width: 820px) { .split { grid-template-columns: 1fr; } }
+    .log-item { border-top: 1px solid var(--border); padding: 10px 0; font-size: 0.86rem; }
+    .log-item:first-child { border-top: none; }
+    .tag { display: inline-block; font-size: 0.72rem; font-weight: 700; padding: 2px 7px; border-radius: 6px; margin-right: 6px; }
+    .tag-APPROVED { background: rgba(34,197,94,.18); color: var(--green); }
+    .tag-BLOCKED { background: rgba(239,68,68,.18); color: var(--red); }
+    .tag-ADMIN { background: rgba(56,189,248,.18); color: var(--accent); }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    code { font-size: 0.8rem; color: #cbd5e1; background: #0f172a; padding: 2px 6px; border-radius: 4px; }
+    #toast { margin-top: 12px; font-size: 0.88rem; min-height: 20px; color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>🛡️ Aegis402 <span class="badge badge-net">Stellar Testnet</span> <span id="vaultBadge" class="badge badge-ok">ACTIVE</span></h1>
+        <div class="sub">Smart Account: <code id="contractId">Loading...</code></div>
+      </div>
+      <button onclick="refresh()">↻ Refresh On-Chain</button>
+    </header>
+
+    <div class="grid">
+      <div class="card">
+        <div class="label">Vault Balance (XLM SAC)</div>
+        <div class="value" id="balance">--</div>
+        <div class="sub">Protected by Soroban <code>__check_auth</code></div>
+      </div>
+      <div class="card">
+        <div class="label">Daily Budget Used</div>
+        <div class="value" id="dailyUsed">--</div>
+        <div class="bar"><div class="bar-fill" id="dailyBar" style="width:0%"></div></div>
+      </div>
+      <div class="card">
+        <div class="label">Per-Tx Cap & Rate Limit</div>
+        <div class="value" id="caps">--</div>
+        <div class="sub" id="minuteState">Tx this minute: --</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="label">Live Testnet Simulator (Triggers Real Soroban Transactions)</div>
+      <div class="actions">
+        <button class="btn-green" onclick="runAction('pay-valid', 'Sending 2 XLM x402 payment...')">✅ Pay Approved x402 API (2 XLM)</button>
+        <button class="btn-amber" onclick="runAction('attack-injection', 'Simulating Prompt Injection attack...')">🧪 Simulate Prompt Injection (Bad Merchant)</button>
+        <button class="btn-amber" onclick="runAction('attack-overlimit', 'Simulating 6 XLM over-cap transfer...')">🧪 Simulate Over-Cap Tx (6 XLM &gt; 5 XLM)</button>
+        <button class="btn-red" id="killBtn" onclick="runAction('toggle-pause', 'Executing Owner Kill-Switch...')">🔴 Toggle Kill-Switch (Owner)</button>
+      </div>
+      <div id="toast"></div>
+    </div>
+
+    <div class="split">
+      <div class="card">
+        <div class="label" style="margin-bottom:10px">Firewall Telemetry & Blocked Threats</div>
+        <div id="activityList"><div class="sub">Click a simulator button above to test the firewall live.</div></div>
+      </div>
+      <div class="card">
+        <div class="label" style="margin-bottom:10px">Live On-Chain Transfer Indexer (Stellar RPC)</div>
+        <div id="indexerList"><div class="sub">Loading on-chain events...</div></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const shortAddr = (a) => a ? `${a.slice(0,6)}...${a.slice(-5)}` : "";
+
+    async function refresh() {
+      const res = await fetch("/api/overview");
+      const d = await res.json();
+      if (d.error) { document.getElementById("toast").textContent = "Error: " + d.error; return; }
+
+      document.getElementById("contractId").innerHTML =
+        `<a href="https://lab.stellar.org/r/testnet/contract/${d.contractId}" target="_blank">${d.contractId}</a>`;
+      document.getElementById("balance").textContent = `${d.balanceXlm.toFixed(2)} XLM`;
+      document.getElementById("dailyUsed").textContent = `${d.state.spentTodayXlm.toFixed(2)} / ${d.policy.dailyLimitXlm.toFixed(2)} XLM`;
+      const pct = Math.min(100, (d.state.spentTodayXlm / d.policy.dailyLimitXlm) * 100);
+      document.getElementById("dailyBar").style.width = `${pct}%`;
+      document.getElementById("caps").textContent = `${d.policy.maxPerTxXlm} XLM · ${d.policy.maxTxPerMinute}/min`;
+      document.getElementById("minuteState").textContent = `Tx in current minute window: ${d.state.txThisMinute} / ${d.policy.maxTxPerMinute}`;
+
+      const badge = document.getElementById("vaultBadge");
+      badge.textContent = d.paused ? "PAUSED (KILL-SWITCH)" : "ACTIVE";
+      badge.className = "badge " + (d.paused ? "badge-paused" : "badge-ok");
+      document.getElementById("killBtn").textContent = d.paused ? "🟢 Resume Vault (Owner)" : "🔴 Activate Kill-Switch (Owner)";
+
+      const actEl = document.getElementById("activityList");
+      actEl.innerHTML = d.activityLog.length
+        ? d.activityLog.map(item => `
+            <div class="log-item">
+              <div><span class="tag tag-${item.type}">${item.type}</span><strong>${item.scenario}</strong></div>
+              <div class="sub">${item.detail}</div>
+              ${item.txHash ? `<div class="sub">Tx: <a href="https://stellar.expert/explorer/testnet/tx/${item.txHash}" target="_blank">${shortAddr(item.txHash)}</a></div>` : ""}
+            </div>
+          `).join("")
+        : `<div class="sub">No simulated actions in this session yet.</div>`;
+
+      const idxEl = document.getElementById("indexerList");
+      idxEl.innerHTML = d.indexedTransfers.length
+        ? d.indexedTransfers.map(tx => `
+            <div class="log-item">
+              <div><strong>${tx.amountXlm.toFixed(2)} XLM</strong> · Ledger #${tx.ledger}</div>
+              <div class="sub">${shortAddr(tx.from)} → ${shortAddr(tx.to)}</div>
+              <div class="sub">Tx: <a href="https://stellar.expert/explorer/testnet/tx/${tx.txHash}" target="_blank">${shortAddr(tx.txHash)}</a></div>
+            </div>
+          `).join("")
+        : `<div class="sub">No recent transfers indexed in the last 4,000 ledgers.</div>`;
+    }
+
+    async function runAction(action, msg) {
+      const buttons = document.querySelectorAll("button");
+      buttons.forEach(b => b.disabled = true);
+      document.getElementById("toast").textContent = "⏳ " + msg;
+      try {
+        const res = await fetch(`/api/action/${action}`, { method: "POST" });
+        const data = await res.json();
+        document.getElementById("toast").textContent = `${data.type === "BLOCKED" ? "🛡️" : "✅"} ${data.scenario}: ${data.detail}`;
+        await refresh();
+      } catch (e) {
+        document.getElementById("toast").textContent = "❌ " + e.message;
+      } finally {
+        buttons.forEach(b => b.disabled = false);
+      }
+    }
+
+    refresh();
+  </script>
+</body>
+</html>
+EOF
