@@ -1,0 +1,25 @@
+# Secretos y entorno (NUNCA subir claves S... de Stellar)
+.env
+.env.local
+.env.*.local
+*.key
+*.pem
+.stellar/identity/
+
+# Rust / Soroban
+/target
+contracts/**/target
+**/*.rs.bk
+
+# Node / TypeScript
+node_modules/
+dist/
+.next/
+out/
+.turbo/
+
+# Sistema y editores
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
