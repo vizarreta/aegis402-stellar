@@ -1,162 +1,420 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Aegis402 — On-Chain AI Agent Treasury Firewall</title>
-  <style>
-    :root {
-      --bg: #0b0f17; --card: #131a26; --border: #232f45;
-      --text: #e6edf7; --muted: #8b9bb4; --accent: #38bdf8;
-      --green: #22c55e; --red: #ef4444; --amber: #f59e0b;
-    }
-    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
-    body { margin: 0; background: var(--bg); color: var(--text); padding: 24px; }
-    .container { max-width: 1120px; margin: 0 auto; }
-    header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 24px; }
-    h1 { margin: 0; font-size: 1.5rem; display: flex; align-items: center; gap: 10px; }
-    .badge { font-size: 0.75rem; padding: 4px 10px; border-radius: 999px; font-weight: 600; }
-    .badge-ok { background: rgba(34,197,94,.15); color: var(--green); border: 1px solid rgba(34,197,94,.4); }
-    .badge-paused { background: rgba(239,68,68,.15); color: var(--red); border: 1px solid rgba(239,68,68,.4); }
-    .badge-net { background: rgba(56,189,248,.12); color: var(--accent); border: 1px solid rgba(56,189,248,.3); }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 16px; margin-bottom: 20px; }
-    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px; }
-    .label { color: var(--muted); font-size: 0.8rem; text-transform: uppercase; letter-spacing: .04em; }
-    .value { font-size: 1.6rem; font-weight: 700; margin-top: 6px; }
-    .sub { color: var(--muted); font-size: 0.82rem; margin-top: 4px; }
-    .bar { height: 8px; background: #1e293b; border-radius: 99px; overflow: hidden; margin-top: 10px; }
-    .bar-fill { height: 100%; background: linear-gradient(90deg, var(--accent), var(--green)); transition: width .3s; }
-    .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
-    button { cursor: pointer; border: 1px solid var(--border); background: #1b2538; color: var(--text); padding: 10px 14px; border-radius: 8px; font-weight: 600; font-size: 0.88rem; transition: .15s; }
-    button:hover:not(:disabled) { border-color: var(--accent); transform: translateY(-1px); }
-    button:disabled { opacity: 0.5; cursor: wait; }
-    .btn-green { border-color: rgba(34,197,94,.5); background: rgba(34,197,94,.12); color: #86efac; }
-    .btn-red { border-color: rgba(239,68,68,.5); background: rgba(239,68,68,.12); color: #fca5a5; }
-    .btn-amber { border-color: rgba(245,158,11,.5); background: rgba(245,158,11,.12); color: #fcd34d; }
-    .split { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 20px; }
-    @media (max-width: 820px) { .split { grid-template-columns: 1fr; } }
-    .log-item { border-top: 1px solid var(--border); padding: 10px 0; font-size: 0.86rem; }
-    .log-item:first-child { border-top: none; }
-    .tag { display: inline-block; font-size: 0.72rem; font-weight: 700; padding: 2px 7px; border-radius: 6px; margin-right: 6px; }
-    .tag-APPROVED { background: rgba(34,197,94,.18); color: var(--green); }
-    .tag-BLOCKED { background: rgba(239,68,68,.18); color: var(--red); }
-    .tag-ADMIN { background: rgba(56,189,248,.18); color: var(--accent); }
-    a { color: var(--accent); text-decoration: none; }
-    a:hover { text-decoration: underline; }
-    code { font-size: 0.8rem; color: #cbd5e1; background: #0f172a; padding: 2px 6px; border-radius: 4px; }
-    #toast { margin-top: 12px; font-size: 0.88rem; min-height: 20px; color: var(--accent); }
-  </style>
+  <title>Aegis402 — AI Agent Treasury Firewall Console</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            obsidian: '#070a10',
+            panel: '#0f1522',
+            panel2: '#151d2e',
+            edge: '#22304a',
+          }
+        }
+      }
+    };
+  </script>
 </head>
-<body>
-  <div class="container">
-    <header>
+<body class="bg-obsidian text-slate-100 min-h-screen antialiased selection:bg-sky-500/30">
+  <div class="flex min-h-screen">
+    <!-- Sidebar -->
+    <aside class="w-64 bg-panel border-r border-edge hidden md:flex flex-col justify-between p-5">
       <div>
-        <h1>🛡️ Aegis402 <span class="badge badge-net">Stellar Testnet</span> <span id="vaultBadge" class="badge badge-ok">ACTIVE</span></h1>
-        <div class="sub">Smart Account: <code id="contractId">Loading...</code></div>
-      </div>
-      <button onclick="refresh()">↻ Refresh On-Chain</button>
-    </header>
+        <div class="flex items-center gap-3 mb-8">
+          <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-sky-400 to-indigo-600 flex items-center justify-center font-bold text-white shadow-lg shadow-sky-500/20">A</div>
+          <div>
+            <div class="font-bold text-base tracking-tight">Aegis402</div>
+            <div class="text-[11px] text-sky-400 font-medium">SOROBAN FIREWALL</div>
+          </div>
+        </div>
 
-    <div class="grid">
-      <div class="card">
-        <div class="label">Vault Balance (XLM SAC)</div>
-        <div class="value" id="balance">--</div>
-        <div class="sub">Protected by Soroban <code>__check_auth</code></div>
+        <nav class="space-y-1.5 text-sm">
+          <button onclick="switchTab('overview')" id="nav-overview" class="nav-btn w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg bg-sky-500/15 text-sky-300 font-medium border border-sky-500/30">
+            <span>📊</span> Overview & Metrics
+          </button>
+          <button onclick="switchTab('sandbox')" id="nav-sandbox" class="nav-btn w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-slate-400 hover:bg-panel2 hover:text-slate-100 border border-transparent">
+            <span>🤖</span> x402 Agent Sandbox
+          </button>
+          <button onclick="switchTab('policies')" id="nav-policies" class="nav-btn w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-slate-400 hover:bg-panel2 hover:text-slate-100 border border-transparent">
+            <span>🔐</span> Policy & Allowlist
+          </button>
+          <button onclick="switchTab('indexer')" id="nav-indexer" class="nav-btn w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-slate-400 hover:bg-panel2 hover:text-slate-100 border border-transparent">
+            <span>📡</span> On-Chain Indexer
+          </button>
+        </nav>
       </div>
-      <div class="card">
-        <div class="label">Daily Budget Used</div>
-        <div class="value" id="dailyUsed">--</div>
-        <div class="bar"><div class="bar-fill" id="dailyBar" style="width:0%"></div></div>
-      </div>
-      <div class="card">
-        <div class="label">Per-Tx Cap & Rate Limit</div>
-        <div class="value" id="caps">--</div>
-        <div class="sub" id="minuteState">Tx this minute: --</div>
-      </div>
-    </div>
 
-    <div class="card">
-      <div class="label">Live Testnet Simulator (Triggers Real Soroban Transactions)</div>
-      <div class="actions">
-        <button class="btn-green" onclick="runAction('pay-valid', 'Sending 2 XLM x402 payment...')">✅ Pay Approved x402 API (2 XLM)</button>
-        <button class="btn-amber" onclick="runAction('attack-injection', 'Simulating Prompt Injection attack...')">🧪 Simulate Prompt Injection (Bad Merchant)</button>
-        <button class="btn-amber" onclick="runAction('attack-overlimit', 'Simulating 6 XLM over-cap transfer...')">🧪 Simulate Over-Cap Tx (6 XLM &gt; 5 XLM)</button>
-        <button class="btn-red" id="killBtn" onclick="runAction('toggle-pause', 'Executing Owner Kill-Switch...')">🔴 Toggle Kill-Switch (Owner)</button>
+      <div class="p-3.5 rounded-xl bg-panel2 border border-edge text-xs space-y-2">
+        <div class="flex items-center justify-between">
+          <span class="text-slate-400">Network</span>
+          <span class="text-sky-400 font-semibold">Stellar Testnet</span>
+        </div>
+        <div class="flex items-center justify-between">
+          <span class="text-slate-400">Ledger</span>
+          <span id="sidebarLedger" class="font-mono text-slate-200">--</span>
+        </div>
+        <div class="pt-1 border-t border-edge">
+          <a id="sidebarContract" href="#" target="_blank" class="text-sky-400 hover:underline font-mono text-[11px] break-all">Loading...</a>
+        </div>
       </div>
-      <div id="toast"></div>
-    </div>
+    </aside>
 
-    <div class="split">
-      <div class="card">
-        <div class="label" style="margin-bottom:10px">Firewall Telemetry & Blocked Threats</div>
-        <div id="activityList"><div class="sub">Click a simulator button above to test the firewall live.</div></div>
+    <!-- Main Area -->
+    <main class="flex-1 flex flex-col">
+      <!-- Topbar -->
+      <header class="h-16 border-b border-edge bg-panel/80 backdrop-blur px-6 flex items-center justify-between sticky top-0 z-10">
+        <div class="flex items-center gap-3">
+          <h1 id="pageTitle" class="text-lg font-semibold">Treasury Overview</h1>
+          <span id="vaultBadge" class="text-xs px-2.5 py-1 rounded-full font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">ACTIVE</span>
+        </div>
+        <div class="flex items-center gap-3">
+          <button id="topKillBtn" onclick="runAction('toggle-pause', 'Executing Owner Kill-Switch...')" class="text-xs font-semibold px-3.5 py-2 rounded-lg bg-red-500/15 text-red-300 border border-red-500/40 hover:bg-red-500/25 transition">
+            🔴 Kill-Switch
+          </button>
+          <button onclick="refresh()" class="text-xs font-semibold px-3.5 py-2 rounded-lg bg-panel2 text-slate-200 border border-edge hover:border-sky-400 transition">
+            ↻ Sync RPC
+          </button>
+        </div>
+      </header>
+
+      <!-- Status Toast -->
+      <div id="toastBar" class="hidden mx-6 mt-4 px-4 py-3 rounded-xl border text-sm font-medium"></div>
+
+      <!-- Content -->
+      <div class="p-6 max-w-6xl w-full mx-auto space-y-6">
+
+        <!-- TAB 1: OVERVIEW -->
+        <section id="tab-overview" class="tab-section space-y-6">
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div class="bg-panel border border-edge rounded-2xl p-5">
+              <div class="text-xs uppercase tracking-wider text-slate-400">Vault Balance</div>
+              <div id="balance" class="text-2xl font-bold mt-2">--</div>
+              <div class="text-xs text-slate-400 mt-1">XLM SAC · <code class="text-sky-400">__check_auth</code></div>
+            </div>
+            <div class="bg-panel border border-edge rounded-2xl p-5">
+              <div class="text-xs uppercase tracking-wider text-slate-400">Daily Budget Used</div>
+              <div id="dailyUsed" class="text-2xl font-bold mt-2">--</div>
+              <div class="w-full h-2 bg-slate-800 rounded-full mt-3 overflow-hidden">
+                <div id="dailyBar" class="h-full bg-gradient-to-r from-sky-400 to-emerald-400 transition-all duration-300" style="width:0%"></div>
+              </div>
+            </div>
+            <div class="bg-panel border border-edge rounded-2xl p-5">
+              <div class="text-xs uppercase tracking-wider text-slate-400">Rate & Tx Guard</div>
+              <div id="caps" class="text-2xl font-bold mt-2">--</div>
+              <div id="minuteState" class="text-xs text-slate-400 mt-1">Window: --</div>
+            </div>
+            <div class="bg-panel border border-edge rounded-2xl p-5">
+              <div class="text-xs uppercase tracking-wider text-slate-400">Firewall Defense</div>
+              <div class="flex items-baseline gap-3 mt-2">
+                <span id="metricApproved" class="text-2xl font-bold text-emerald-400">0</span>
+                <span class="text-xs text-slate-400">approved</span>
+                <span id="metricBlocked" class="text-2xl font-bold text-rose-400">0</span>
+                <span class="text-xs text-slate-400">blocked</span>
+              </div>
+              <div class="text-xs text-slate-400 mt-1">100% enforced on Soroban</div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div class="bg-panel border border-edge rounded-2xl p-5">
+              <div class="flex items-center justify-between mb-4">
+                <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-300">Recent Firewall Events</h2>
+                <button onclick="switchTab('sandbox')" class="text-xs text-sky-400 hover:underline">Open Sandbox →</button>
+              </div>
+              <div id="overviewActivity" class="space-y-3 text-sm"></div>
+            </div>
+
+            <div class="bg-panel border border-edge rounded-2xl p-5">
+              <div class="flex items-center justify-between mb-4">
+                <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-300">Latest Indexed Transfers</h2>
+                <button onclick="switchTab('indexer')" class="text-xs text-sky-400 hover:underline">Full Indexer →</button>
+              </div>
+              <div id="overviewTransfers" class="space-y-3 text-sm"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 2: x402 AGENT SANDBOX -->
+        <section id="tab-sandbox" class="tab-section hidden space-y-6">
+          <div class="bg-panel border border-edge rounded-2xl p-5">
+            <h2 class="text-base font-semibold mb-1">Interactive AI Agent x402 Attack & Payment Simulator</h2>
+            <p class="text-xs text-slate-400 mb-4">Each button executes a real signed Soroban transaction against your live Testnet contract and inspects the full 4-step protocol trace.</p>
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <button onclick="runAction('pay-valid', 'Agent paying approved x402 API (2 XLM)...')" class="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 hover:bg-emerald-500/20 text-left transition">
+                <div class="font-semibold text-emerald-300 text-sm">✅ Valid x402 API Call</div>
+                <div class="text-xs text-slate-400 mt-1">Pays 2.00 XLM to allowlisted market feed</div>
+              </button>
+              <button onclick="runAction('attack-injection', 'Simulating Prompt Injection attack...')" class="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 hover:bg-amber-500/20 text-left transition">
+                <div class="font-semibold text-amber-300 text-sm">🧪 Prompt Injection Attack</div>
+                <div class="text-xs text-slate-400 mt-1">Tricks agent into paying unapproved address</div>
+              </button>
+              <button onclick="runAction('attack-overlimit', 'Simulating Over-Cap 6 XLM transfer...')" class="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 hover:bg-rose-500/20 text-left transition">
+                <div class="font-semibold text-rose-300 text-sm">🚨 Over-Cap Drain Attempt</div>
+                <div class="text-xs text-slate-400 mt-1">Attempts 6.00 XLM payment above per-tx cap</div>
+              </button>
+            </div>
+          </div>
+
+          <div class="bg-panel border border-edge rounded-2xl p-5">
+            <h3 class="text-sm font-semibold uppercase tracking-wider text-slate-300 mb-4">Live Protocol Trace Inspector (HTTP 402 → Soroban __check_auth)</h3>
+            <div id="traceInspector" class="space-y-3 text-sm text-slate-400">
+              Trigger any scenario above to inspect the live cryptographic authorization flow.
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 3: POLICY & ALLOWLIST MANAGER -->
+        <section id="tab-policies" class="tab-section hidden space-y-6">
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <form onsubmit="submitPolicy(event)" class="bg-panel border border-edge rounded-2xl p-5 space-y-4">
+              <div>
+                <h2 class="text-base font-semibold">Edit On-Chain Spending Policy</h2>
+                <p class="text-xs text-slate-400 mt-0.5">Signed by <code class="text-sky-400">Role::Owner</code> via Soroban <code class="text-sky-400">set_policy</code>.</p>
+              </div>
+              <div>
+                <label class="block text-xs text-slate-400 mb-1">Max Per Transaction (XLM)</label>
+                <input id="inMaxTx" type="number" step="0.5" min="0.5" required class="w-full bg-panel2 border border-edge rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-sky-400" />
+              </div>
+              <div>
+                <label class="block text-xs text-slate-400 mb-1">Daily Budget Cap (XLM)</label>
+                <input id="inDaily" type="number" step="1" min="1" required class="w-full bg-panel2 border border-edge rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-sky-400" />
+              </div>
+              <div>
+                <label class="block text-xs text-slate-400 mb-1">Rate Limit (Max Tx / Minute)</label>
+                <input id="inRate" type="number" step="1" min="1" required class="w-full bg-panel2 border border-edge rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-sky-400" />
+              </div>
+              <button type="submit" class="w-full py-2.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm transition">
+                Save Policy On-Chain
+              </button>
+            </form>
+
+            <div class="bg-panel border border-edge rounded-2xl p-5 space-y-4">
+              <div>
+                <h2 class="text-base font-semibold">Merchant Allowlist (Anti-Prompt Injection)</h2>
+                <p class="text-xs text-slate-400 mt-0.5">Only allowlisted Stellar addresses can receive payments from the AI Agent.</p>
+              </div>
+              <div id="merchantList" class="space-y-3"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 4: ON-CHAIN INDEXER -->
+        <section id="tab-indexer" class="tab-section hidden space-y-4">
+          <div class="bg-panel border border-edge rounded-2xl p-5 overflow-x-auto">
+            <div class="flex items-center justify-between mb-4">
+              <div>
+                <h2 class="text-base font-semibold">Live Stellar RPC Transfer Indexer</h2>
+                <p class="text-xs text-slate-400">Filtered directly from Soroban contract events for your Smart Account.</p>
+              </div>
+            </div>
+            <table class="w-full text-left text-sm">
+              <thead class="text-xs uppercase text-slate-400 border-b border-edge">
+                <tr>
+                  <th class="py-2.5">Direction</th>
+                  <th class="py-2.5">Amount</th>
+                  <th class="py-2.5">Counterparty</th>
+                  <th class="py-2.5">Ledger</th>
+                  <th class="py-2.5">Transaction</th>
+                </tr>
+              </thead>
+              <tbody id="indexerTable" class="divide-y divide-edge/60"></tbody>
+            </table>
+          </div>
+        </section>
+
       </div>
-      <div class="card">
-        <div class="label" style="margin-bottom:10px">Live On-Chain Transfer Indexer (Stellar RPC)</div>
-        <div id="indexerList"><div class="sub">Loading on-chain events...</div></div>
-      </div>
-    </div>
+    </main>
   </div>
 
   <script>
-    const shortAddr = (a) => a ? `${a.slice(0,6)}...${a.slice(-5)}` : "";
+    const short = (s) => s ? `${s.slice(0, 6)}...${s.slice(-6)}` : "";
+    let currentData = null;
+
+    function switchTab(name) {
+      document.querySelectorAll(".tab-section").forEach(el => el.classList.add("hidden"));
+      document.getElementById(`tab-${name}`).classList.remove("hidden");
+      document.querySelectorAll(".nav-btn").forEach(btn => {
+        btn.className = "nav-btn w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-slate-400 hover:bg-panel2 hover:text-slate-100 border border-transparent";
+      });
+      document.getElementById(`nav-${name}`).className =
+        "nav-btn w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg bg-sky-500/15 text-sky-300 font-medium border border-sky-500/30";
+
+      const titles = {
+        overview: "Treasury Overview",
+        sandbox: "x402 AI Agent Sandbox",
+        policies: "Policy & Allowlist Manager",
+        indexer: "Live On-Chain Transfer Indexer",
+      };
+      document.getElementById("pageTitle").textContent = titles[name];
+    }
+
+    function showToast(msg, kind = "info") {
+      const bar = document.getElementById("toastBar");
+      const styles = {
+        info: "bg-sky-500/10 border-sky-500/30 text-sky-300",
+        ok: "bg-emerald-500/10 border-emerald-500/30 text-emerald-300",
+        blocked: "bg-rose-500/10 border-rose-500/30 text-rose-300",
+      };
+      bar.className = `mx-6 mt-4 px-4 py-3 rounded-xl border text-sm font-medium ${styles[kind]}`;
+      bar.textContent = msg;
+    }
+
+    function renderTrace(entry) {
+      if (!entry?.trace) return;
+      document.getElementById("traceInspector").innerHTML = `
+        <div class="mb-3 flex items-center justify-between">
+          <span class="font-semibold text-slate-100">${entry.scenario}</span>
+          ${entry.txHash ? `<a href="https://stellar.expert/explorer/testnet/tx/${entry.txHash}" target="_blank" class="text-xs text-sky-400 hover:underline font-mono">Tx: ${short(entry.txHash)} ↗</a>` : ""}
+        </div>
+        ${entry.trace.map(t => {
+          const dot = t.status === "ok" ? "bg-emerald-400" : t.status === "blocked" ? "bg-rose-500" : "bg-sky-400";
+          const txt = t.status === "blocked" ? "text-rose-300" : t.status === "ok" ? "text-emerald-300" : "text-slate-300";
+          return `
+            <div class="flex items-start gap-3 p-3 rounded-xl bg-panel2 border border-edge">
+              <span class="w-2.5 h-2.5 rounded-full mt-1.5 shrink-0 ${dot}"></span>
+              <div>
+                <div class="font-semibold text-xs text-slate-200">${t.step}</div>
+                <div class="text-xs mt-0.5 ${txt}">${t.detail}</div>
+              </div>
+            </div>
+          `;
+        }).join("")}
+      `;
+    }
 
     async function refresh() {
       const res = await fetch("/api/overview");
       const d = await res.json();
-      if (d.error) { document.getElementById("toast").textContent = "Error: " + d.error; return; }
+      if (d.error) { showToast("RPC Error: " + d.error, "blocked"); return; }
+      currentData = d;
 
-      document.getElementById("contractId").innerHTML =
-        `<a href="https://lab.stellar.org/r/testnet/contract/${d.contractId}" target="_blank">${d.contractId}</a>`;
+      document.getElementById("sidebarLedger").textContent = `#${d.latestLedger}`;
+      const cLink = document.getElementById("sidebarContract");
+      cLink.textContent = d.contractId;
+      cLink.href = `https://lab.stellar.org/r/testnet/contract/${d.contractId}`;
+
       document.getElementById("balance").textContent = `${d.balanceXlm.toFixed(2)} XLM`;
       document.getElementById("dailyUsed").textContent = `${d.state.spentTodayXlm.toFixed(2)} / ${d.policy.dailyLimitXlm.toFixed(2)} XLM`;
-      const pct = Math.min(100, (d.state.spentTodayXlm / d.policy.dailyLimitXlm) * 100);
+      const pct = Math.min(100, (d.state.spentTodayXlm / Math.max(0.01, d.policy.dailyLimitXlm)) * 100);
       document.getElementById("dailyBar").style.width = `${pct}%`;
       document.getElementById("caps").textContent = `${d.policy.maxPerTxXlm} XLM · ${d.policy.maxTxPerMinute}/min`;
-      document.getElementById("minuteState").textContent = `Tx in current minute window: ${d.state.txThisMinute} / ${d.policy.maxTxPerMinute}`;
+      document.getElementById("minuteState").textContent = `Tx in current minute: ${d.state.txThisMinute} / ${d.policy.maxTxPerMinute}`;
+      document.getElementById("metricApproved").textContent = d.metrics.approvedPayments;
+      document.getElementById("metricBlocked").textContent = d.metrics.blockedThreats;
 
       const badge = document.getElementById("vaultBadge");
       badge.textContent = d.paused ? "PAUSED (KILL-SWITCH)" : "ACTIVE";
-      badge.className = "badge " + (d.paused ? "badge-paused" : "badge-ok");
-      document.getElementById("killBtn").textContent = d.paused ? "🟢 Resume Vault (Owner)" : "🔴 Activate Kill-Switch (Owner)";
+      badge.className = d.paused
+        ? "text-xs px-2.5 py-1 rounded-full font-semibold bg-rose-500/15 text-rose-400 border border-rose-500/40"
+        : "text-xs px-2.5 py-1 rounded-full font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30";
+      document.getElementById("topKillBtn").textContent = d.paused ? "🟢 Resume Vault" : "🔴 Kill-Switch";
 
-      const actEl = document.getElementById("activityList");
-      actEl.innerHTML = d.activityLog.length
-        ? d.activityLog.map(item => `
-            <div class="log-item">
-              <div><span class="tag tag-${item.type}">${item.type}</span><strong>${item.scenario}</strong></div>
-              <div class="sub">${item.detail}</div>
-              ${item.txHash ? `<div class="sub">Tx: <a href="https://stellar.expert/explorer/testnet/tx/${item.txHash}" target="_blank">${shortAddr(item.txHash)}</a></div>` : ""}
+      // Policy form defaults
+      document.getElementById("inMaxTx").value = d.policy.maxPerTxXlm;
+      document.getElementById("inDaily").value = d.policy.dailyLimitXlm;
+      document.getElementById("inRate").value = d.policy.maxTxPerMinute;
+
+      // Merchants list
+      document.getElementById("merchantList").innerHTML = d.merchants.map(m => `
+        <div class="flex items-center justify-between p-3.5 rounded-xl bg-panel2 border border-edge gap-3">
+          <div class="min-w-0">
+            <div class="text-sm font-medium text-slate-100">${m.label}</div>
+            <div class="text-xs font-mono text-slate-400 truncate">${m.address}</div>
+          </div>
+          <button onclick="toggleMerchant('${m.address}', ${!m.allowed})" class="shrink-0 text-xs font-semibold px-3 py-1.5 rounded-lg border ${m.allowed ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40' : 'bg-rose-500/15 text-rose-300 border-rose-500/40'}">
+            ${m.allowed ? 'Allowed (Revoke)' : 'Blocked (Allow)'}
+          </button>
+        </div>
+      `).join("");
+
+      // Overview activity
+      document.getElementById("overviewActivity").innerHTML = d.activityLog.length
+        ? d.activityLog.slice(0, 5).map(a => `
+            <div class="p-3 rounded-xl bg-panel2 border border-edge">
+              <div class="flex items-center justify-between">
+                <span class="font-semibold text-xs ${a.type === 'BLOCKED' ? 'text-rose-400' : a.type === 'APPROVED' ? 'text-emerald-400' : 'text-sky-400'}">${a.type} · ${a.scenario}</span>
+                ${a.txHash ? `<a href="https://stellar.expert/explorer/testnet/tx/${a.txHash}" target="_blank" class="text-[11px] font-mono text-sky-400 hover:underline">${short(a.txHash)}</a>` : ""}
+              </div>
+              <div class="text-xs text-slate-400 mt-1">${a.detail}</div>
             </div>
           `).join("")
-        : `<div class="sub">No simulated actions in this session yet.</div>`;
+        : `<div class="text-xs text-slate-500">No telemetry recorded yet. Run a simulation in x402 Agent Sandbox.</div>`;
 
-      const idxEl = document.getElementById("indexerList");
-      idxEl.innerHTML = d.indexedTransfers.length
-        ? d.indexedTransfers.map(tx => `
-            <div class="log-item">
-              <div><strong>${tx.amountXlm.toFixed(2)} XLM</strong> · Ledger #${tx.ledger}</div>
-              <div class="sub">${shortAddr(tx.from)} → ${shortAddr(tx.to)}</div>
-              <div class="sub">Tx: <a href="https://stellar.expert/explorer/testnet/tx/${tx.txHash}" target="_blank">${shortAddr(tx.txHash)}</a></div>
+      // Overview transfers
+      document.getElementById("overviewTransfers").innerHTML = d.indexedTransfers.length
+        ? d.indexedTransfers.slice(0, 5).map(t => `
+            <div class="p-3 rounded-xl bg-panel2 border border-edge flex items-center justify-between">
+              <div>
+                <div class="text-xs font-semibold ${t.direction === 'OUT' ? 'text-amber-300' : 'text-emerald-300'}">${t.direction === 'OUT' ? '↗ AGENT PAYMENT' : '↙ VAULT DEPOSIT'} · ${t.amountXlm.toFixed(2)} XLM</div>
+                <div class="text-[11px] font-mono text-slate-400 mt-0.5">${short(t.direction === 'OUT' ? t.to : t.from)}</div>
+              </div>
+              <a href="https://stellar.expert/explorer/testnet/tx/${t.txHash}" target="_blank" class="text-xs font-mono text-sky-400 hover:underline">Ledger #${t.ledger} ↗</a>
             </div>
           `).join("")
-        : `<div class="sub">No recent transfers indexed in the last 4,000 ledgers.</div>`;
+        : `<div class="text-xs text-slate-500">No transfers indexed in recent ledgers.</div>`;
+
+      // Full indexer table
+      document.getElementById("indexerTable").innerHTML = d.indexedTransfers.length
+        ? d.indexedTransfers.map(t => `
+            <tr class="hover:bg-panel2/60">
+              <td class="py-3"><span class="text-xs font-semibold px-2 py-0.5 rounded ${t.direction === 'OUT' ? 'bg-amber-500/15 text-amber-300' : 'bg-emerald-500/15 text-emerald-300'}">${t.direction}</span></td>
+              <td class="py-3 font-semibold">${t.amountXlm.toFixed(2)} XLM</td>
+              <td class="py-3 font-mono text-xs text-slate-300">${short(t.direction === 'OUT' ? t.to : t.from)}</td>
+              <td class="py-3 font-mono text-xs text-slate-400">#${t.ledger}</td>
+              <td class="py-3"><a href="https://stellar.expert/explorer/testnet/tx/${t.txHash}" target="_blank" class="text-xs font-mono text-sky-400 hover:underline">${short(t.txHash)} ↗</a></td>
+            </tr>
+          `).join("")
+        : `<tr><td colspan="5" class="py-6 text-center text-slate-500 text-xs">No transfers indexed yet.</td></tr>`;
     }
 
     async function runAction(action, msg) {
-      const buttons = document.querySelectorAll("button");
-      buttons.forEach(b => b.disabled = true);
-      document.getElementById("toast").textContent = "⏳ " + msg;
+      showToast("⏳ " + msg, "info");
       try {
         const res = await fetch(`/api/action/${action}`, { method: "POST" });
         const data = await res.json();
-        document.getElementById("toast").textContent = `${data.type === "BLOCKED" ? "🛡️" : "✅"} ${data.scenario}: ${data.detail}`;
+        showToast(`${data.type === "BLOCKED" ? "🛡️" : "✅"} ${data.scenario}: ${data.detail}`, data.type === "BLOCKED" ? "blocked" : "ok");
+        if (data.trace) renderTrace(data);
         await refresh();
       } catch (e) {
-        document.getElementById("toast").textContent = "❌ " + e.message;
-      } finally {
-        buttons.forEach(b => b.disabled = false);
+        showToast("❌ " + e.message, "blocked");
       }
+    }
+
+    async function submitPolicy(e) {
+      e.preventDefault();
+      showToast("⏳ Signing set_policy with Role::Owner on Testnet...", "info");
+      const res = await fetch("/api/policy", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          maxPerTxXlm: Number(document.getElementById("inMaxTx").value),
+          dailyLimitXlm: Number(document.getElementById("inDaily").value),
+          maxTxPerMinute: Number(document.getElementById("inRate").value),
+        }),
+      });
+      const data = await res.json();
+      if (data.error) { showToast("❌ " + data.error, "blocked"); return; }
+      showToast("✅ " + data.detail, "ok");
+      await refresh();
+    }
+
+    async function toggleMerchant(address, allowed) {
+      showToast(`⏳ Updating allowlist on-chain (${allowed ? "ALLOW" : "REVOKE"})...`, "info");
+      const res = await fetch("/api/merchant", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ address, allowed }),
+      });
+      const data = await res.json();
+      if (data.error) { showToast("❌ " + data.error, "blocked"); return; }
+      showToast("✅ " + data.scenario, "ok");
+      await refresh();
     }
 
     refresh();

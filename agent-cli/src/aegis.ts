@@ -243,3 +243,24 @@ export async function agentPayMerchant(merchantG: string, amountStroops: bigint)
 }
 
 export { Address, Contract, Networks, TransactionBuilder, rpc, scValToNative } from "@stellar/stellar-sdk";
+
+export async function updatePolicy(
+  maxPerTxStroops: bigint,
+  dailyLimitStroops: bigint,
+  maxTxPerMinute: number
+) {
+  return invokeWithAegisAuth({
+    targetContractId: AEGIS_CONTRACT_ID,
+    method: "set_policy",
+    args: [
+      nativeToScVal(maxPerTxStroops, { type: "i128" }),
+      nativeToScVal(dailyLimitStroops, { type: "i128" }),
+      nativeToScVal(maxTxPerMinute, { type: "u32" }),
+    ],
+    role: "Owner",
+    signer: ownerKeypair,
+    feePayer: ownerKeypair,
+  });
+}
+
+export { nativeToScVal, xdr } from "@stellar/stellar-sdk";
