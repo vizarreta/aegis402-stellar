@@ -25,3 +25,4 @@ Thumbs.db
 .idea/
 
 dashboard/telemetry.json
+contracts/aegis-account/test_snapshots/

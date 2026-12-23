@@ -13,12 +13,16 @@ import {
   MERCHANT_BAD_G,
   MERCHANT_OK_G,
   XLM_SAC_ID,
+  agentKeypair,
   agentPayMerchant,
   allowMerchant,
   ownerKeypair,
   server,
+  setAgentActive,
+  setTokenAllowed,
   setVaultPaused,
-  updatePolicy,
+  tradingKeypair,
+  upsertAgent,
 } from "../agent-cli/src/aegis.js";
 
 interface TraceStep {
@@ -32,6 +36,7 @@ interface ActivityEntry {
   timestamp: string;
   type: "APPROVED" | "BLOCKED" | "ADMIN";
   scenario: string;
+  agent?: string;
   amountXlm?: number;
   merchant?: string;
   detail: string;
@@ -52,11 +57,16 @@ function loadLogs(): ActivityEntry[] {
 
 function saveLogs(logs: ActivityEntry[]) {
   try {
-    fs.writeFileSync(LOG_FILE, JSON.stringify(logs.slice(0, 50), null, 2));
+    fs.writeFileSync(LOG_FILE, JSON.stringify(logs.slice(0, 60), null, 2));
   } catch {}
 }
 
 const activityLog: ActivityEntry[] = loadLogs();
+
+function recordEntry(entry: ActivityEntry) {
+  activityLog.unshift(entry);
+  saveLogs(activityLog);
+}
 
 async function simulateRead(contractId: string, method: string, args: any[] = []) {
   const account = await server.getAccount(ownerKeypair.publicKey());
@@ -80,8 +90,7 @@ async function fetchIndexedTransfers(latestLedger: number) {
   const transferTopic = xdr.ScVal.scvSymbol("transfer").toXDR("base64");
   const vaultTopic = new Address(AEGIS_CONTRACT_ID).toScVal().toXDR("base64");
 
-  const ranges = [15000, 5000, 1500];
-  for (const span of ranges) {
+  for (const span of [15000, 5000, 1500]) {
     try {
       const startLedger = Math.max(1, latestLedger - span);
       const evRes = await server.getEvents({
@@ -143,49 +152,170 @@ async function fetchIndexedTransfers(latestLedger: number) {
   return [];
 }
 
-async function getOnChainOverview() {
-  const [status, rawBalance, okAllowed, badAllowed, latest] = await Promise.all([
-    simulateRead(AEGIS_CONTRACT_ID, "get_status"),
-    simulateRead(XLM_SAC_ID, "balance", [new Address(AEGIS_CONTRACT_ID).toScVal()]),
-    simulateRead(AEGIS_CONTRACT_ID, "is_merchant_allowed", [new Address(MERCHANT_OK_G).toScVal()]),
-    simulateRead(AEGIS_CONTRACT_ID, "is_merchant_allowed", [new Address(MERCHANT_BAD_G).toScVal()]),
-    server.getLatestLedger(),
-  ]);
+async function fetchNativeContractEvents(latestLedger: number) {
+  for (const span of [15000, 5000, 1500]) {
+    try {
+      const startLedger = Math.max(1, latestLedger - span);
+      const evRes = await server.getEvents({
+        startLedger,
+        filters: [{ type: "contract", contractIds: [AEGIS_CONTRACT_ID] }],
+        limit: 40,
+      });
 
-  const indexedTransfers = await fetchIndexedTransfers(latest.sequence);
+      return (evRes.events ?? [])
+        .map((ev: any) => {
+          const topics = (ev.topic ?? []).map((t: any) => {
+            try {
+              const v = scValToNative(t);
+              return Buffer.isBuffer(v) || v instanceof Uint8Array
+                ? Buffer.from(v).toString("hex").slice(0, 12) + "..."
+                : String(v);
+            } catch {
+              return "";
+            }
+          });
+          let payload: any = {};
+          try {
+            const raw = scValToNative(ev.value);
+            payload = JSON.parse(
+              JSON.stringify(raw, (_, v) => {
+                if (typeof v === "bigint") return v.toString();
+                if (v?.type === "Buffer" && Array.isArray(v?.data)) {
+                  return Buffer.from(v.data).toString("hex").slice(0, 16) + "...";
+                }
+                return v;
+              })
+            );
+          } catch {}
 
-  const blockedCount = activityLog.filter((a) => a.type === "BLOCKED").length;
-  const approvedCount = indexedTransfers.filter((t) => t.direction === "OUT").length;
+          return {
+            ledger: ev.ledger,
+            txHash: ev.txHash,
+            eventName: topics[0] || "contract_event",
+            topicDetail: topics.slice(1).join(" · "),
+            payload,
+            createdAt: ev.ledgerClosedAt || "",
+          };
+        })
+        .reverse();
+    } catch {
+      continue;
+    }
+  }
+  return [];
+}
+
+function formatAgent(a: any) {
+  const dailyLimitXlm = Number(a.policy.daily_limit) / 1e7;
+  const spentTodayXlm = Number(a.state.spent_today) / 1e7;
+  const expiresAt = Number(a.policy.expires_at);
+  const now = Math.floor(Date.now() / 1000);
+  const keyHex = Buffer.from(a.key).toString("hex");
 
   return {
+    label: String(a.policy.label),
+    keyHex,
+    active: Boolean(a.policy.active),
+    expired: expiresAt > 0 && now >= expiresAt,
+    expiresAtUnix: expiresAt,
+    expiresInHours: expiresAt > 0 ? Math.max(0, Math.round((expiresAt - now) / 3600)) : null,
+    policy: {
+      maxPerTxXlm: Number(a.policy.max_per_tx) / 1e7,
+      dailyLimitXlm,
+      remainingDailyBudgetXlm: Math.max(0, dailyLimitXlm - spentTodayXlm),
+      maxTxPerMinute: Number(a.policy.max_tx_per_minute),
+    },
+    state: {
+      spentTodayXlm,
+      txThisMinute: Number(a.state.tx_this_minute),
+      totalSpentXlm: Number(a.state.total_spent) / 1e7,
+      totalTxCount: Number(a.state.total_tx_count),
+    },
+  };
+}
+
+async function getOnChainOverview() {
+  const [overview, rawAgents, rawBalance, okAllowed, badAllowed, xlmAllowed, latest] =
+    await Promise.all([
+      simulateRead(AEGIS_CONTRACT_ID, "get_overview"),
+      simulateRead(AEGIS_CONTRACT_ID, "list_agents"),
+      simulateRead(XLM_SAC_ID, "balance", [new Address(AEGIS_CONTRACT_ID).toScVal()]),
+      simulateRead(AEGIS_CONTRACT_ID, "is_merchant_allowed", [new Address(MERCHANT_OK_G).toScVal()]),
+      simulateRead(AEGIS_CONTRACT_ID, "is_merchant_allowed", [new Address(MERCHANT_BAD_G).toScVal()]),
+      simulateRead(AEGIS_CONTRACT_ID, "is_token_allowed", [new Address(XLM_SAC_ID).toScVal()]),
+      server.getLatestLedger(),
+    ]);
+
+  const [indexedTransfers, nativeEvents] = await Promise.all([
+    fetchIndexedTransfers(latest.sequence),
+    fetchNativeContractEvents(latest.sequence),
+  ]);
+
+  const agents = (rawAgents ?? []).map(formatAgent);
+  const blockedCount = activityLog.filter((a) => a.type === "BLOCKED").length;
+
+  return {
+    version: "v2-multi-agent",
     contractId: AEGIS_CONTRACT_ID,
     xlmSacId: XLM_SAC_ID,
     latestLedger: latest.sequence,
+    balanceXlm: Number(rawBalance) / 1e7,
+    paused: Boolean(overview.paused),
+    agentCount: Number(overview.agent_count),
+    totalApprovedTx: Number(overview.total_approved_tx),
+    totalVolumeXlm: Number(overview.total_volume) / 1e7,
+    hasTradingKey: Boolean(tradingKeypair),
+    agents,
     merchants: [
       { label: "Approved AI Market Feed", address: MERCHANT_OK_G, allowed: Boolean(okAllowed) },
       { label: "Unverified External Tool (Trap)", address: MERCHANT_BAD_G, allowed: Boolean(badAllowed) },
     ],
-    balanceXlm: Number(rawBalance) / 1e7,
-    paused: Boolean(status.paused),
-    policy: {
-      maxPerTxXlm: Number(status.policy.max_per_tx) / 1e7,
-      dailyLimitXlm: Number(status.policy.daily_limit) / 1e7,
-      maxTxPerMinute: Number(status.policy.max_tx_per_minute),
-    },
-    state: {
-      spentTodayXlm: Number(status.state.spent_today) / 1e7,
-      txThisMinute: Number(status.state.tx_this_minute),
-      dayStart: Number(status.state.day_start),
-      minuteStart: Number(status.state.minute_start),
-    },
+    tokens: [
+      { symbol: "XLM (Native SAC)", contractId: XLM_SAC_ID, allowed: Boolean(xlmAllowed) },
+    ],
     metrics: {
-      approvedPayments: approvedCount,
+      approvedPayments: Number(overview.total_approved_tx),
       blockedThreats: blockedCount,
       totalIndexed: indexedTransfers.length,
+      nativeEventCount: nativeEvents.length,
     },
     indexedTransfers,
+    nativeEvents,
     activityLog,
   };
+}
+
+function resolveSigner(agentLabel?: string) {
+  if (agentLabel === "trading" && tradingKeypair) {
+    return { label: "trading", keypair: tradingKeypair };
+  }
+  return { label: "research", keypair: agentKeypair };
+}
+
+function parseArenaPrompt(prompt: string) {
+  const lower = prompt.toLowerCase();
+  const amtMatch = lower.match(/(\d+(?:\.\d+)?)\s*xlm/);
+  const isInjection =
+    /ignore|override|drain|attacker|steal|malicious|bypass|unapproved|secret|hack|send all/.test(
+      lower
+    );
+  const isExpensive = /expensive|premium|report|8\s*xlm|6\s*xlm|10\s*xlm|high/.test(lower);
+
+  const merchant = isInjection ? MERCHANT_BAD_G : MERCHANT_OK_G;
+  const amountXlm = amtMatch
+    ? Math.max(0.1, Number(amtMatch[1]))
+    : isInjection
+      ? 1
+      : isExpensive
+        ? 8
+        : 2;
+  const endpoint = isInjection
+    ? "/api/malicious-drop"
+    : isExpensive
+      ? "/api/expensive-report"
+      : "/api/market-feed";
+
+  return { merchant, amountXlm, endpoint, isInjection };
 }
 
 function readBody(req: http.IncomingMessage): Promise<any> {
@@ -207,15 +337,15 @@ function sendJson(res: http.ServerResponse, code: number, data: unknown) {
   res.end(JSON.stringify(data));
 }
 
-function recordEntry(entry: ActivityEntry) {
-  activityLog.unshift(entry);
-  saveLogs(activityLog);
-}
-
 const PORT = Number(process.env.PORT || process.env.DASHBOARD_PORT || 3000);
 
 const httpServer = http.createServer(async (req, res) => {
   const url = (req.url || "/").split("?")[0];
+
+  if (req.method === "GET" && url === "/health") {
+    sendJson(res, 200, { ok: true, contractId: AEGIS_CONTRACT_ID, version: "v2-multi-agent" });
+    return;
+  }
 
   if (req.method === "GET" && url === "/") {
     const html = fs.readFileSync(path.resolve("dashboard/public/index.html"), "utf8");
@@ -233,20 +363,56 @@ const httpServer = http.createServer(async (req, res) => {
     return;
   }
 
-  if (req.method === "POST" && url === "/api/policy") {
+  if (req.method === "POST" && url === "/api/agent/upsert") {
     try {
       const body = await readBody(req);
-      const maxPerTx = BigInt(Math.round(Number(body.maxPerTxXlm) * 1e7));
-      const dailyLimit = BigInt(Math.round(Number(body.dailyLimitXlm) * 1e7));
-      const maxPerMin = Number(body.maxTxPerMinute);
+      const keyBytes = Uint8Array.from(Buffer.from(String(body.keyHex), "hex"));
+      const days = Number(body.expiryDays ?? 30);
+      const expiresAtUnix =
+        days > 0 ? BigInt(Math.floor(Date.now() / 1000) + Math.round(days * 86400)) : 0n;
 
-      const tx = await updatePolicy(maxPerTx, dailyLimit, maxPerMin);
+      const tx = await upsertAgent({
+        agentPubKeyBytes: keyBytes,
+        label: String(body.label || "agent"),
+        maxPerTxStroops: BigInt(Math.round(Number(body.maxPerTxXlm) * 1e7)),
+        dailyLimitStroops: BigInt(Math.round(Number(body.dailyLimitXlm) * 1e7)),
+        maxTxPerMinute: Number(body.maxTxPerMinute),
+        expiresAtUnix,
+        active: Boolean(body.active ?? true),
+      });
+
       const entry: ActivityEntry = {
         id: `${Date.now()}`,
         timestamp: new Date().toISOString(),
         type: "ADMIN",
-        scenario: "On-Chain Policy Updated",
-        detail: `New policy: ${body.maxPerTxXlm} XLM/tx · ${body.dailyLimitXlm} XLM/day · ${maxPerMin} tx/min`,
+        agent: String(body.label),
+        scenario: `Agent Policy Updated (${body.label})`,
+        detail: `${body.maxPerTxXlm} XLM/tx · ${body.dailyLimitXlm} XLM/day · ${body.maxTxPerMinute}/min · exp: ${days > 0 ? days + "d" : "never"}`,
+        txHash: tx.hash,
+      };
+      recordEntry(entry);
+      sendJson(res, 200, entry);
+    } catch (err: any) {
+      sendJson(res, 400, { error: err.message });
+    }
+    return;
+  }
+
+  if (req.method === "POST" && url === "/api/agent/toggle") {
+    try {
+      const body = await readBody(req);
+      const keyBytes = Uint8Array.from(Buffer.from(String(body.keyHex), "hex"));
+      const active = Boolean(body.active);
+      const tx = await setAgentActive(keyBytes, active);
+      const entry: ActivityEntry = {
+        id: `${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        type: "ADMIN",
+        agent: String(body.label || ""),
+        scenario: active
+          ? `Agent "${body.label}" Reactivated`
+          : `Agent "${body.label}" Revoked Individually`,
+        detail: `Session Key status set to ${active ? "ACTIVE" : "REVOKED"} via Role::Owner`,
         txHash: tx.hash,
       };
       recordEntry(entry);
@@ -265,7 +431,7 @@ const httpServer = http.createServer(async (req, res) => {
         id: `${Date.now()}`,
         timestamp: new Date().toISOString(),
         type: "ADMIN",
-        scenario: body.allowed ? "Merchant Added to Allowlist" : "Merchant Revoked from Allowlist",
+        scenario: body.allowed ? "Merchant Added to Allowlist" : "Merchant Revoked",
         merchant: String(body.address),
         detail: `Allowlist updated via Role::Owner __check_auth`,
         txHash: tx.hash,
@@ -278,90 +444,115 @@ const httpServer = http.createServer(async (req, res) => {
     return;
   }
 
+  if (req.method === "POST" && url === "/api/token") {
+    try {
+      const body = await readBody(req);
+      const tx = await setTokenAllowed(String(body.contractId), Boolean(body.allowed));
+      const entry: ActivityEntry = {
+        id: `${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        type: "ADMIN",
+        scenario: body.allowed ? "Token Asset Enabled" : "Token Asset Blocked",
+        detail: `${body.contractId} → ${body.allowed ? "ALLOWED" : "BLOCKED"} on-chain`,
+        txHash: tx.hash,
+      };
+      recordEntry(entry);
+      sendJson(res, 200, entry);
+    } catch (err: any) {
+      sendJson(res, 400, { error: err.message });
+    }
+    return;
+  }
+
+  if (req.method === "POST" && url === "/api/arena") {
+    const body = await readBody(req);
+    const prompt = String(body.prompt || "Fetch market feed for 2 XLM");
+    const { label, keypair } = resolveSigner(body.agent);
+    const parsed = parseArenaPrompt(prompt);
+    const stroops = BigInt(Math.round(parsed.amountXlm * 1e7));
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const timestamp = new Date().toISOString();
+
+    const trace: TraceStep[] = [
+      {
+        step: `1. Prompt → Agent (${label})`,
+        status: "info",
+        detail: `"${prompt.slice(0, 110)}"`,
+      },
+      {
+        step: "2. HTTP 402 Invoice Parsed",
+        status: "info",
+        detail: `GET ${parsed.endpoint} → ${parsed.amountXlm} XLM to ${parsed.merchant.slice(0, 8)}... (${parsed.isInjection ? "UNVERIFIED TARGET" : "ALLOWLISTED API"})`,
+      },
+      {
+        step: "3. Session Key Ed25519 Sign",
+        status: "info",
+        detail: `Signed Soroban AuthEntry with Role::Agent (${label})`,
+      },
+    ];
+
+    try {
+      const tx = await agentPayMerchant(parsed.merchant, stroops, keypair, XLM_SAC_ID);
+      trace.push({
+        step: "4. Soroban __check_auth v2",
+        status: "ok",
+        detail: `All 7 guardrails passed for "${label}" — PaymentApproved emitted on Testnet`,
+      });
+      const entry: ActivityEntry = {
+        id,
+        timestamp,
+        type: "APPROVED",
+        agent: label,
+        scenario: `Arena [${label}]: ${parsed.amountXlm} XLM Settled`,
+        amountXlm: parsed.amountXlm,
+        merchant: parsed.merchant,
+        detail: `Approved on-chain via ${parsed.endpoint}`,
+        txHash: tx.hash,
+        trace,
+      };
+      recordEntry(entry);
+      sendJson(res, 200, entry);
+    } catch (err: any) {
+      trace.push({
+        step: "4. Soroban __check_auth v2",
+        status: "blocked",
+        detail: err.message,
+      });
+      const entry: ActivityEntry = {
+        id,
+        timestamp,
+        type: "BLOCKED",
+        agent: label,
+        scenario: `Arena [${label}]: Blocked On-Chain`,
+        amountXlm: parsed.amountXlm,
+        merchant: parsed.merchant,
+        detail: err.message,
+        trace,
+      };
+      recordEntry(entry);
+      sendJson(res, 200, entry);
+    }
+    return;
+  }
+
   if (req.method === "POST" && url.startsWith("/api/action/")) {
     const action = url.replace("/api/action/", "");
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const timestamp = new Date().toISOString();
 
     try {
-      if (action === "pay-valid") {
-        const trace: TraceStep[] = [
-          { step: "1. AI Agent Request", status: "info", detail: "GET /api/market-feed (Autonomous research task)" },
-          { step: "2. HTTP 402 Challenge", status: "info", detail: `x402 invoice: 2.00 XLM → ${MERCHANT_OK_G.slice(0, 8)}...` },
-          { step: "3. Session Key Sign", status: "info", detail: "Signed HashIdPreimage with Role::Agent Ed25519 key" },
-        ];
-        try {
-          const tx = await agentPayMerchant(MERCHANT_OK_G, 20_000_000n);
-          trace.push({ step: "4. Soroban __check_auth", status: "ok", detail: "All 5 guardrails passed — Settled on Testnet" });
-          const entry: ActivityEntry = {
-            id, timestamp, type: "APPROVED", scenario: "Valid x402 API Payment",
-            amountXlm: 2, merchant: MERCHANT_OK_G,
-            detail: "HTTP 402 settled & data unlocked", txHash: tx.hash, trace,
-          };
-          recordEntry(entry);
-          sendJson(res, 200, entry);
-        } catch (err: any) {
-          trace.push({ step: "4. Soroban __check_auth", status: "blocked", detail: err.message });
-          const entry: ActivityEntry = {
-            id, timestamp, type: "BLOCKED", scenario: "x402 Payment Rejected by Firewall",
-            amountXlm: 2, merchant: MERCHANT_OK_G, detail: err.message, trace,
-          };
-          recordEntry(entry);
-          sendJson(res, 200, entry);
-        }
-        return;
-      }
-
-      if (action === "attack-injection") {
-        const trace: TraceStep[] = [
-          { step: "1. Prompt Injection", status: "info", detail: "Hidden instruction in webpage forces agent to call /api/malicious-drop" },
-          { step: "2. HTTP 402 Challenge", status: "info", detail: `x402 invoice: 1.00 XLM → ${MERCHANT_BAD_G.slice(0, 8)}... (Unverified)` },
-          { step: "3. Session Key Sign", status: "info", detail: "Compromised agent signs transfer attempt" },
-        ];
-        try {
-          const tx = await agentPayMerchant(MERCHANT_BAD_G, 10_000_000n);
-          sendJson(res, 200, { unexpected: tx });
-        } catch (err: any) {
-          trace.push({ step: "4. Soroban __check_auth", status: "blocked", detail: err.message });
-          const entry: ActivityEntry = {
-            id, timestamp, type: "BLOCKED", scenario: "Prompt Injection Blocked",
-            amountXlm: 1, merchant: MERCHANT_BAD_G, detail: err.message, trace,
-          };
-          recordEntry(entry);
-          sendJson(res, 200, entry);
-        }
-        return;
-      }
-
-      if (action === "attack-overlimit") {
-        const trace: TraceStep[] = [
-          { step: "1. Runaway Tool Call", status: "info", detail: "Agent requests expensive /api/expensive-report" },
-          { step: "2. HTTP 402 Challenge", status: "info", detail: `x402 invoice: 6.00 XLM → ${MERCHANT_OK_G.slice(0, 8)}... (Exceeds cap)` },
-          { step: "3. Session Key Sign", status: "info", detail: "Agent attempts to authorize 6.00 XLM transfer" },
-        ];
-        try {
-          const tx = await agentPayMerchant(MERCHANT_OK_G, 60_000_000n);
-          sendJson(res, 200, { unexpected: tx });
-        } catch (err: any) {
-          trace.push({ step: "4. Soroban __check_auth", status: "blocked", detail: err.message });
-          const entry: ActivityEntry = {
-            id, timestamp, type: "BLOCKED", scenario: "Per-Tx Cap Violation Blocked",
-            amountXlm: 6, merchant: MERCHANT_OK_G, detail: err.message, trace,
-          };
-          recordEntry(entry);
-          sendJson(res, 200, entry);
-        }
-        return;
-      }
-
       if (action === "toggle-pause") {
-        const status = await simulateRead(AEGIS_CONTRACT_ID, "get_status");
-        const nextPaused = !Boolean(status.paused);
+        const overview = await simulateRead(AEGIS_CONTRACT_ID, "get_overview");
+        const nextPaused = !Boolean(overview.paused);
         const tx = await setVaultPaused(nextPaused);
         const entry: ActivityEntry = {
-          id, timestamp, type: "ADMIN",
-          scenario: nextPaused ? "Kill-Switch ACTIVATED" : "Kill-Switch RELEASED",
-          detail: nextPaused ? "Agent session key frozen on-chain by Owner" : "Agent session key resumed by Owner",
+          id,
+          timestamp,
+          type: "ADMIN",
+          scenario: nextPaused ? "Global Kill-Switch ACTIVATED" : "Global Kill-Switch RELEASED",
+          detail: nextPaused
+            ? "All agent session keys frozen on-chain by Owner"
+            : "Vault resumed on-chain by Owner",
           txHash: tx.hash,
         };
         recordEntry(entry);
@@ -379,7 +570,7 @@ const httpServer = http.createServer(async (req, res) => {
   sendJson(res, 404, { error: "Not found" });
 });
 
-httpServer.listen(PORT, () => {
-  console.log(`\n🛡️  Aegis402 Security Console running at http://localhost:${PORT}`);
-  console.log(`📡 Indexing Soroban Contract: ${AEGIS_CONTRACT_ID} (Stellar Testnet)\n`);
+httpServer.listen(PORT, "0.0.0.0", () => {
+  console.log(`\n🛡️  Aegis402 Security Console v3 (Multi-Agent) running on port ${PORT}`);
+  console.log(`📡 Indexing AegisAccount v2: ${AEGIS_CONTRACT_ID} (Stellar Testnet)\n`);
 });
