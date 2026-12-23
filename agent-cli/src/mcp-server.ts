@@ -8,9 +8,11 @@ import {
   scValToNative,
   AEGIS_CONTRACT_ID,
   XLM_SAC_ID,
+  agentKeypair,
   agentPayMerchant,
   ownerKeypair,
   server,
+  tradingKeypair,
 } from "./aegis.js";
 
 async function readContract(contractId: string, method: string, args: any[] = []) {
@@ -31,11 +33,45 @@ async function readContract(contractId: string, method: string, args: any[] = []
   return scValToNative(sim.result.retval);
 }
 
+function formatAgent(a: any) {
+  const dailyLimitXlm = Number(a.policy.daily_limit) / 1e7;
+  const spentTodayXlm = Number(a.state.spent_today) / 1e7;
+  const expiresAt = Number(a.policy.expires_at);
+  const now = Math.floor(Date.now() / 1000);
+
+  return {
+    label: String(a.policy.label),
+    keyHex: Buffer.from(a.key).toString("hex"),
+    active: Boolean(a.policy.active),
+    expired: expiresAt > 0 && now >= expiresAt,
+    expiresAtUnix: expiresAt,
+    expiresAtIso: expiresAt > 0 ? new Date(expiresAt * 1000).toISOString() : "never",
+    policy: {
+      maxPerTxXlm: Number(a.policy.max_per_tx) / 1e7,
+      dailyLimitXlm,
+      remainingDailyBudgetXlm: Math.max(0, dailyLimitXlm - spentTodayXlm),
+      maxTxPerMinute: Number(a.policy.max_tx_per_minute),
+    },
+    state: {
+      spentTodayXlm,
+      txThisMinute: Number(a.state.tx_this_minute),
+      totalSpentXlm: Number(a.state.total_spent) / 1e7,
+      totalTxCount: Number(a.state.total_tx_count),
+    },
+  };
+}
+
 const TOOLS = [
   {
-    name: "get_vault_status",
+    name: "get_vault_overview",
     description:
-      "Reads live on-chain status of the Aegis402 Smart Account on Stellar Testnet: XLM balance, daily budget remaining, per-tx cap, rate limit, and Kill-Switch state.",
+      "Reads live on-chain overview of the AegisAccount v2 Smart Account on Stellar Testnet: XLM balance, global Kill-Switch state, agent count, and cumulative approved volume.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "list_agents",
+    description:
+      "Lists all registered AI Agent Session Keys in the vault with their independent caps, remaining daily budgets, rate limits, active status, and expiration timestamps.",
     inputSchema: { type: "object", properties: {} },
   },
   {
@@ -51,13 +87,45 @@ const TOOLS = [
     },
   },
   {
+    name: "check_token",
+    description:
+      "Checks on-chain whether a SEP-41 / SAC token contract ID (C...) is permitted by the vault allowlist (e.g., XLM, USDC, EURC).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tokenContractId: { type: "string", description: "Stellar C... token contract ID" },
+      },
+      required: ["tokenContractId"],
+    },
+  },
+  {
+    name: "preflight_payment_check",
+    description:
+      "Dry-runs all Aegis402 firewall rules before signing: checks Kill-Switch, merchant allowlist, token allowlist, agent expiration, per-tx cap, and daily budget.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        agent: { type: "string", enum: ["research", "trading"], description: "Agent role to check" },
+        merchantAddress: { type: "string", description: "Recipient Stellar G... address" },
+        amountXlm: { type: "number", description: "Payment amount in XLM" },
+        tokenContractId: { type: "string", description: "Optional token C... contract ID (defaults to XLM SAC)" },
+      },
+      required: ["merchantAddress", "amountXlm"],
+    },
+  },
+  {
     name: "pay_x402_endpoint",
     description:
-      "Calls an HTTP 402 (x402) paid API endpoint, settles the invoice on Stellar Testnet using the Agent Session Key protected by AegisAccount.__check_auth, and returns the unlocked response or the on-chain firewall block reason.",
+      "Calls an HTTP 402 (x402) paid API endpoint, settles the invoice on Stellar Testnet using the selected Agent Session Key protected by AegisAccount.__check_auth, and returns the unlocked response or the exact on-chain firewall block reason.",
     inputSchema: {
       type: "object",
       properties: {
         url: { type: "string", description: "Full URL of the x402 API endpoint" },
+        agent: {
+          type: "string",
+          enum: ["research", "trading"],
+          description: "Agent Session Key to sign with (default: research)",
+        },
       },
       required: ["url"],
     },
@@ -65,30 +133,29 @@ const TOOLS = [
 ];
 
 async function handleToolCall(name: string, args: Record<string, any>) {
-  if (name === "get_vault_status") {
-    const [status, rawBalance] = await Promise.all([
-      readContract(AEGIS_CONTRACT_ID, "get_status"),
+  if (name === "get_vault_overview") {
+    const [overview, rawBalance] = await Promise.all([
+      readContract(AEGIS_CONTRACT_ID, "get_overview"),
       readContract(XLM_SAC_ID, "balance", [new Address(AEGIS_CONTRACT_ID).toScVal()]),
     ]);
 
-    const dailyLimitXlm = Number(status.policy.daily_limit) / 1e7;
-    const spentTodayXlm = Number(status.state.spent_today) / 1e7;
-
     return {
       contractId: AEGIS_CONTRACT_ID,
+      version: "2.0.0",
       network: "stellar-testnet",
-      paused: Boolean(status.paused),
+      paused: Boolean(overview.paused),
       balanceXlm: Number(rawBalance) / 1e7,
-      policy: {
-        maxPerTxXlm: Number(status.policy.max_per_tx) / 1e7,
-        dailyLimitXlm,
-        remainingDailyBudgetXlm: Math.max(0, dailyLimitXlm - spentTodayXlm),
-        maxTxPerMinute: Number(status.policy.max_tx_per_minute),
-      },
-      state: {
-        spentTodayXlm,
-        txThisMinute: Number(status.state.tx_this_minute),
-      },
+      agentCount: Number(overview.agent_count),
+      totalApprovedTx: Number(overview.total_approved_tx),
+      totalVolumeXlm: Number(overview.total_volume) / 1e7,
+    };
+  }
+
+  if (name === "list_agents") {
+    const rawAgents = await readContract(AEGIS_CONTRACT_ID, "list_agents");
+    return {
+      contractId: AEGIS_CONTRACT_ID,
+      agents: (rawAgents ?? []).map(formatAgent),
     };
   }
 
@@ -100,19 +167,75 @@ async function handleToolCall(name: string, args: Record<string, any>) {
     return { merchantAddress: addr, allowed: Boolean(allowed) };
   }
 
+  if (name === "check_token") {
+    const token = String(args.tokenContractId || XLM_SAC_ID);
+    const allowed = await readContract(AEGIS_CONTRACT_ID, "is_token_allowed", [
+      new Address(token).toScVal(),
+    ]);
+    return { tokenContractId: token, allowed: Boolean(allowed) };
+  }
+
+  if (name === "preflight_payment_check") {
+    const label = String(args.agent || "research");
+    const merchant = String(args.merchantAddress || "");
+    const amountXlm = Number(args.amountXlm || 0);
+    const token = String(args.tokenContractId || XLM_SAC_ID);
+
+    const [overview, rawAgents, merchantAllowed, tokenAllowed] = await Promise.all([
+      readContract(AEGIS_CONTRACT_ID, "get_overview"),
+      readContract(AEGIS_CONTRACT_ID, "list_agents"),
+      readContract(AEGIS_CONTRACT_ID, "is_merchant_allowed", [new Address(merchant).toScVal()]),
+      readContract(AEGIS_CONTRACT_ID, "is_token_allowed", [new Address(token).toScVal()]),
+    ]);
+
+    const agents = (rawAgents ?? []).map(formatAgent);
+    const agent = agents.find((a: any) => a.label === label);
+    const blockers: string[] = [];
+
+    if (overview.paused) blockers.push("VaultPaused (#1): Kill-Switch is active");
+    if (!agent) blockers.push(`AgentNotFound (#10): No session key labeled "${label}"`);
+    if (agent && !agent.active) blockers.push("AgentRevoked (#11): Agent is revoked");
+    if (agent && agent.expired) blockers.push("SessionExpired (#12): Session key expired");
+    if (!tokenAllowed) blockers.push("TokenNotAllowed (#13): Token not in allowlist");
+    if (!merchantAllowed) blockers.push("MerchantNotAllowed (#4): Merchant not in allowlist");
+    if (agent && amountXlm > agent.policy.maxPerTxXlm) {
+      blockers.push(`ExceedsTxLimit (#5): ${amountXlm} XLM exceeds ${agent.policy.maxPerTxXlm} XLM cap`);
+    }
+    if (agent && amountXlm > agent.policy.remainingDailyBudgetXlm) {
+      blockers.push(`ExceedsDailyLimit (#6): Exceeds remaining ${agent.policy.remainingDailyBudgetXlm} XLM daily budget`);
+    }
+
+    return {
+      wouldPass: blockers.length === 0,
+      agent: label,
+      amountXlm,
+      merchant,
+      token,
+      blockers,
+    };
+  }
+
   if (name === "pay_x402_endpoint") {
     const url = String(args.url || "");
+    const agentName = String(args.agent || "research");
+    const signer = agentName === "trading" && tradingKeypair ? tradingKeypair : agentKeypair;
+
     const res1 = await fetch(url);
     if (res1.status !== 402) {
       return { status: res1.status, body: await res1.text() };
     }
 
     const challenge = (await res1.json()) as {
-      payment: { payTo: string; amountStroops: string; description: string };
+      payment: { payTo: string; amountStroops: string; asset?: string; description: string };
     };
-    const { payTo, amountStroops, description } = challenge.payment;
+    const { payTo, amountStroops, asset, description } = challenge.payment;
 
-    const payment = await agentPayMerchant(payTo, BigInt(amountStroops));
+    const payment = await agentPayMerchant(
+      payTo,
+      BigInt(amountStroops),
+      signer,
+      asset || XLM_SAC_ID
+    );
 
     const res2 = await fetch(url, {
       headers: { "X-Payment-Tx": payment.hash },
@@ -121,6 +244,7 @@ async function handleToolCall(name: string, args: Record<string, any>) {
 
     return {
       settled: true,
+      agent: agentName,
       description,
       amountXlm: Number(amountStroops) / 1e7,
       payTo,
@@ -134,9 +258,7 @@ async function handleToolCall(name: string, args: Record<string, any>) {
 }
 
 function sendResponse(id: unknown, result?: unknown, error?: { code: number; message: string }) {
-  const payload = error
-    ? { jsonrpc: "2.0", id, error }
-    : { jsonrpc: "2.0", id, result };
+  const payload = error ? { jsonrpc: "2.0", id, error } : { jsonrpc: "2.0", id, result };
   process.stdout.write(JSON.stringify(payload) + "\n");
 }
 
@@ -152,8 +274,6 @@ rl.on("line", async (line) => {
   }
 
   const { id, method, params } = req;
-
-  // Ignorar notificaciones sin id
   if (id === undefined || id === null) return;
 
   try {
@@ -161,7 +281,7 @@ rl.on("line", async (line) => {
       sendResponse(id, {
         protocolVersion: "2024-11-05",
         capabilities: { tools: {} },
-        serverInfo: { name: "aegis402-stellar-mcp", version: "1.0.0" },
+        serverInfo: { name: "aegis402-stellar-mcp", version: "2.0.0" },
       });
       return;
     }
@@ -193,4 +313,4 @@ rl.on("line", async (line) => {
   }
 });
 
-console.error("🛡️ Aegis402 MCP Server ready on stdio (Stellar Testnet)");
+console.error("🛡️ Aegis402 MCP Server v2 ready on stdio (Multi-Agent Stellar Testnet)");

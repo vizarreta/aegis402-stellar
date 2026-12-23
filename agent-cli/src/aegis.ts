@@ -23,19 +23,27 @@ export const MERCHANT_BAD_G = process.env.MERCHANT_BAD_G!;
 
 export const ownerKeypair = Keypair.fromSecret(process.env.OWNER_SECRET!);
 export const agentKeypair = Keypair.fromSecret(process.env.AGENT_SECRET!);
+export const tradingKeypair = process.env.TRADING_AGENT_SECRET
+  ? Keypair.fromSecret(process.env.TRADING_AGENT_SECRET)
+  : null;
 
 export const server = new rpc.Server(RPC_URL);
 
 export const AEGIS_ERRORS: Record<number, string> = {
-  1: "VaultPaused (Kill-Switch activo)",
-  2: "InvalidSignature (Firma inválida)",
+  1: "VaultPaused (Kill-Switch global activo)",
+  2: "InvalidSignature (Firma o signer inválido)",
   3: "ActionNotAllowed (Acción bloqueada para el agente)",
   4: "MerchantNotAllowed (Comercio fuera de allowlist — Prompt Injection bloqueado)",
-  5: "ExceedsTxLimit (Supera el tope por transacción)",
-  6: "ExceedsDailyLimit (Supera el presupuesto diario)",
+  5: "ExceedsTxLimit (Supera el tope por transacción del agente)",
+  6: "ExceedsDailyLimit (Supera el presupuesto diario del agente)",
   7: "RateLimitExceeded (Límite por minuto excedido — Loop infinito frenado)",
   8: "InvalidTransferArgs (Argumentos de transferencia inválidos)",
   9: "InvalidPolicy (Política inválida)",
+  10: "AgentNotFound (Session Key no registrada en la bóveda)",
+  11: "AgentRevoked (Agente revocado individualmente por el Owner)",
+  12: "SessionExpired (Session Key expirada por timestamp del ledger)",
+  13: "TokenNotAllowed (Activo/Token no autorizado en la allowlist)",
+  14: "EmptyAuthContext (Contexto de autorización vacío)",
 };
 
 export function decodeAegisError(errorMsg: string, events: any[] = []): string {
@@ -58,18 +66,25 @@ export function decodeAegisError(errorMsg: string, events: any[] = []): string {
   return errorMsg;
 }
 
-function buildAuthSignatureScVal(role: "Owner" | "Agent", sigBytes: Uint8Array): xdr.ScVal {
-  // Layout exacto en Rust:
-  // struct AuthSignature { role: Role, signature: BytesN<64> }
-  // enum Role { Owner, Agent } -> Vec([Symbol("Owner")])
-  return new xdr.ScValMap([
+function buildAuthSignatureScVal(
+  role: "Owner" | "Agent",
+  signerPubBytes: Uint8Array,
+  sigBytes: Uint8Array
+): xdr.ScVal {
+  // Claves ordenadas alfabéticamente (obligatorio en Soroban ScMap):
+  // "role" < "signature" < "signer"
+  return xdr.ScVal.scvMap([
     new xdr.ScMapEntry({
-      key: nativeToScVal("role", { type: "symbol" }),
-      val: new xdr.ScValVec([nativeToScVal(role, { type: "symbol" })]),
+      key: xdr.ScVal.scvSymbol("role"),
+      val: xdr.ScVal.scvVec([xdr.ScVal.scvSymbol(role)]),
     }),
     new xdr.ScMapEntry({
-      key: nativeToScVal("signature", { type: "symbol" }),
-      val: nativeToScVal(sigBytes, { type: "bytes" }),
+      key: xdr.ScVal.scvSymbol("signature"),
+      val: xdr.ScVal.scvBytes(Buffer.from(sigBytes)),
+    }),
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol("signer"),
+      val: xdr.ScVal.scvBytes(Buffer.from(signerPubBytes)),
     }),
   ]);
 }
@@ -90,10 +105,6 @@ function encodePreimage(preimage: unknown): Uint8Array {
   throw new Error("No se pudo serializar HashIdPreimage a XDR");
 }
 
-/**
- * Invoca cualquier función que requiera autorización del Smart Account AegisAccount.
- * Firma el entry de Soroban Auth con Role::Owner o Role::Agent y ejecuta __check_auth on-chain.
- */
 export async function invokeWithAegisAuth(params: {
   targetContractId: string;
   method: string;
@@ -116,7 +127,6 @@ export async function invokeWithAegisAuth(params: {
     .setTimeout(60)
     .build();
 
-  // 1. Primera simulación (Recording Mode) para obtener los auth entries
   const sim1 = await server.simulateTransaction(tx1);
   if (rpc.Api.isSimulationError(sim1) || !sim1.result) {
     throw new Error(decodeAegisError(rpc.Api.isSimulationError(sim1) ? sim1.error : "Simulación vacía"));
@@ -125,7 +135,6 @@ export async function invokeWithAegisAuth(params: {
   const expirationLedger = sim1.latestLedger + 100;
   const rawAuths = sim1.result.auth ?? [];
 
-  // 2. Firmar los auth entries cuyo remitente sea nuestro Smart Account AegisAccount
   const signedAuths = await Promise.all(
     rawAuths.map(async (entry: any) => {
       const credentials = typeof entry.credentials === "function" ? entry.credentials() : entry.credentials;
@@ -148,7 +157,11 @@ export async function invokeWithAegisAuth(params: {
           const payloadHash = hash(Buffer.from(encodePreimage(preimage)));
           const sigBytes = signer.sign(payloadHash);
           return {
-            signatureScVal: buildAuthSignatureScVal(role, new Uint8Array(sigBytes)),
+            signatureScVal: buildAuthSignatureScVal(
+              role,
+              new Uint8Array(signer.rawPublicKey()),
+              new Uint8Array(sigBytes)
+            ),
           };
         },
         expirationLedger,
@@ -157,7 +170,6 @@ export async function invokeWithAegisAuth(params: {
     })
   );
 
-  // 3. Inyectar los auth entries firmados y re-simular en Enforcing Mode (ejecuta __check_auth)
   const opWithAuth = contract.call(method, ...args) as any;
   if (opWithAuth?.body?.value) {
     opWithAuth.body.value.auth = signedAuths;
@@ -179,7 +191,6 @@ export async function invokeWithAegisAuth(params: {
     throw new Error(decodeAegisError(sim2.error, sim2.events ?? []));
   }
 
-  // 4. Ensamblar recursos, firmar envoltorio externo y enviar a Testnet
   const prepared = rpc.assembleTransaction(tx2, sim2).build();
   prepared.sign(feePayer);
 
@@ -188,7 +199,6 @@ export async function invokeWithAegisAuth(params: {
     throw new Error(`Error enviando tx: ${JSON.stringify(sendRes.errorResult)}`);
   }
 
-  // 5. Esperar confirmación en ledger
   let txStatus = await server.getTransaction(sendRes.hash);
   while (txStatus.status === rpc.Api.GetTransactionStatus.NOT_FOUND) {
     await new Promise((r) => setTimeout(r, 1500));
@@ -205,11 +215,24 @@ export async function invokeWithAegisAuth(params: {
   };
 }
 
+// --- Métodos administrativos (Role::Owner) ---
+
 export async function allowMerchant(merchantG: string, allowed: boolean) {
   return invokeWithAegisAuth({
     targetContractId: AEGIS_CONTRACT_ID,
     method: "set_merchant",
     args: [new Address(merchantG).toScVal(), nativeToScVal(allowed, { type: "bool" })],
+    role: "Owner",
+    signer: ownerKeypair,
+    feePayer: ownerKeypair,
+  });
+}
+
+export async function setTokenAllowed(tokenContractId: string, allowed: boolean) {
+  return invokeWithAegisAuth({
+    targetContractId: AEGIS_CONTRACT_ID,
+    method: "set_token_allowed",
+    args: [new Address(tokenContractId).toScVal(), nativeToScVal(allowed, { type: "bool" })],
     role: "Owner",
     signer: ownerKeypair,
     feePayer: ownerKeypair,
@@ -227,35 +250,26 @@ export async function setVaultPaused(paused: boolean) {
   });
 }
 
-export async function agentPayMerchant(merchantG: string, amountStroops: bigint) {
-  return invokeWithAegisAuth({
-    targetContractId: XLM_SAC_ID,
-    method: "transfer",
-    args: [
-      new Address(AEGIS_CONTRACT_ID).toScVal(),
-      new Address(merchantG).toScVal(),
-      nativeToScVal(amountStroops, { type: "i128" }),
-    ],
-    role: "Agent",
-    signer: agentKeypair,
-    feePayer: agentKeypair,
-  });
-}
-
-export { Address, Contract, Networks, TransactionBuilder, rpc, scValToNative } from "@stellar/stellar-sdk";
-
-export async function updatePolicy(
-  maxPerTxStroops: bigint,
-  dailyLimitStroops: bigint,
-  maxTxPerMinute: number
-) {
+export async function upsertAgent(params: {
+  agentPubKeyBytes: Uint8Array;
+  label: string;
+  maxPerTxStroops: bigint;
+  dailyLimitStroops: bigint;
+  maxTxPerMinute: number;
+  expiresAtUnix: bigint;
+  active: boolean;
+}) {
   return invokeWithAegisAuth({
     targetContractId: AEGIS_CONTRACT_ID,
-    method: "set_policy",
+    method: "upsert_agent",
     args: [
-      nativeToScVal(maxPerTxStroops, { type: "i128" }),
-      nativeToScVal(dailyLimitStroops, { type: "i128" }),
-      nativeToScVal(maxTxPerMinute, { type: "u32" }),
+      nativeToScVal(Buffer.from(params.agentPubKeyBytes), { type: "bytes" }),
+      nativeToScVal(params.label, { type: "symbol" }),
+      nativeToScVal(params.maxPerTxStroops, { type: "i128" }),
+      nativeToScVal(params.dailyLimitStroops, { type: "i128" }),
+      nativeToScVal(params.maxTxPerMinute, { type: "u32" }),
+      nativeToScVal(params.expiresAtUnix, { type: "u64" }),
+      nativeToScVal(params.active, { type: "bool" }),
     ],
     role: "Owner",
     signer: ownerKeypair,
@@ -263,4 +277,50 @@ export async function updatePolicy(
   });
 }
 
-export { nativeToScVal, xdr } from "@stellar/stellar-sdk";
+export async function setAgentActive(agentPubKeyBytes: Uint8Array, active: boolean) {
+  return invokeWithAegisAuth({
+    targetContractId: AEGIS_CONTRACT_ID,
+    method: "set_agent_active",
+    args: [
+      nativeToScVal(Buffer.from(agentPubKeyBytes), { type: "bytes" }),
+      nativeToScVal(active, { type: "bool" }),
+    ],
+    role: "Owner",
+    signer: ownerKeypair,
+    feePayer: ownerKeypair,
+  });
+}
+
+// --- Pagos de agentes (Role::Agent) ---
+
+export async function agentPayMerchant(
+  merchantG: string,
+  amountStroops: bigint,
+  signer: Keypair = agentKeypair,
+  tokenContractId: string = XLM_SAC_ID
+) {
+  return invokeWithAegisAuth({
+    targetContractId: tokenContractId,
+    method: "transfer",
+    args: [
+      new Address(AEGIS_CONTRACT_ID).toScVal(),
+      new Address(merchantG).toScVal(),
+      nativeToScVal(amountStroops, { type: "i128" }),
+    ],
+    role: "Agent",
+    signer,
+    feePayer: signer,
+  });
+}
+
+export {
+  Address,
+  Contract,
+  Keypair,
+  Networks,
+  TransactionBuilder,
+  nativeToScVal,
+  rpc,
+  scValToNative,
+  xdr,
+} from "@stellar/stellar-sdk";

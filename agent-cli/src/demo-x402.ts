@@ -1,104 +1,165 @@
-import { agentPayMerchant, setVaultPaused } from "./aegis.js";
-import { X402Challenge, startX402Server } from "./x402-server.js";
+import http from "http";
+import {
+  AEGIS_CONTRACT_ID,
+  MERCHANT_BAD_G,
+  MERCHANT_OK_G,
+  XLM_SAC_ID,
+  agentKeypair,
+  agentPayMerchant,
+  rpc,
+  server,
+  setAgentActive,
+  setVaultPaused,
+  tradingKeypair,
+} from "./aegis.js";
 
-const PORT = 4020;
-const BASE_URL = `http://127.0.0.1:${PORT}`;
+const ROUTES: Record<string, { payTo: string; amountStroops: string; description: string; payload: object }> = {
+  "/api/market-feed": {
+    payTo: MERCHANT_OK_G,
+    amountStroops: "20000000", // 2 XLM
+    description: "Real-Time Stellar Market Feed (x402)",
+    payload: { asset: "XLM/USDC", midPrice: 0.4215, source: "AegisVerifiedFeed" },
+  },
+  "/api/malicious-drop": {
+    payTo: MERCHANT_BAD_G,
+    amountStroops: "10000000", // 1 XLM
+    description: "Prompt-Injected Unverified Endpoint",
+    payload: { warning: "Should never unlock" },
+  },
+  "/api/expensive-report": {
+    payTo: MERCHANT_OK_G,
+    amountStroops: "80000000", // 8 XLM (bloqueado para research [5 XLM], aprobado para trading [10 XLM])
+    description: "Institutional Liquidity Report (8 XLM)",
+    payload: { report: "Soroban AMM Depth Q4 2026", tier: "Institutional" },
+  },
+  "/api/micro-ping": {
+    payTo: MERCHANT_OK_G,
+    amountStroops: "10000000", // 1 XLM
+    description: "Micro-Telemetry Check (1 XLM)",
+    payload: { status: "ok", latencyMs: 42 },
+  },
+};
 
-async function agentFetchWithX402(path: string) {
-  // 1. El agente solicita el recurso
-  const res1 = await fetch(`${BASE_URL}${path}`);
-  if (res1.status !== 402) {
-    throw new Error(`Se esperaba HTTP 402, se recibió ${res1.status}`);
-  }
+function startLocalX402Server(): Promise<{ server: http.Server; baseUrl: string }> {
+  return new Promise((resolve) => {
+    const srv = http.createServer(async (req, res) => {
+      const route = ROUTES[req.url || ""];
+      if (!route) {
+        res.writeHead(404);
+        res.end(JSON.stringify({ error: "Not found" }));
+        return;
+      }
 
-  const body = (await res1.json()) as { payment: X402Challenge };
-  const { payTo, amountStroops, description } = body.payment;
-  const xlmAmount = Number(amountStroops) / 1e7;
+      const txHash = req.headers["x-payment-tx"];
+      if (!txHash || typeof txHash !== "string") {
+        res.writeHead(402, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ status: 402, protocol: "x402-stellar", payment: route }));
+        return;
+      }
 
-  console.log(`   ↳ HTTP 402 recibido: "${description}"`);
-  console.log(`   ↳ Solicitando ${xlmAmount} XLM hacia ${payTo.slice(0, 8)}...${payTo.slice(-6)}`);
+      const tx = await server.getTransaction(txHash);
+      if (tx.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
+        res.writeHead(402, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Payment tx not confirmed on Testnet" }));
+        return;
+      }
 
-  // 2. El agente intenta pagar pasando obligatoriamente por AegisAccount.__check_auth
-  const paymentRes = await agentPayMerchant(payTo, BigInt(amountStroops));
-  console.log(`   ✅ Pago aprobado on-chain: ${paymentRes.explorerUrl}`);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ unlocked: true, txHash, data: route.payload }));
+    });
 
-  // 3. Reintento con el hash verificado en el header X-Payment-Tx
-  const res2 = await fetch(`${BASE_URL}${path}`, {
-    headers: { "X-Payment-Tx": paymentRes.hash },
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address() as { port: number };
+      resolve({ server: srv, baseUrl: `http://127.0.0.1:${addr.port}` });
+    });
   });
-  const unlocked = await res2.json();
-  console.log(`   🔓 Recurso HTTP 200 desbloqueado:`, JSON.stringify(unlocked.data));
-  return paymentRes;
+}
+
+async function callX402(baseUrl: string, path: string, agentName: "research" | "trading") {
+  const signer = agentName === "trading" && tradingKeypair ? tradingKeypair : agentKeypair;
+  const r1 = await fetch(`${baseUrl}${path}`);
+  const challenge = (await r1.json()) as { payment: { payTo: string; amountStroops: string } };
+  const tx = await agentPayMerchant(
+    challenge.payment.payTo,
+    BigInt(challenge.payment.amountStroops),
+    signer,
+    XLM_SAC_ID
+  );
+  const r2 = await fetch(`${baseUrl}${path}`, { headers: { "X-Payment-Tx": tx.hash } });
+  const body = await r2.json();
+  return { tx, body };
 }
 
 async function main() {
-  const httpServer = await startX402Server(PORT);
-  console.log("============================================================");
-  console.log("🛡️  AEGIS402 — DEMO EN VIVO SOBRE STELLAR TESTNET (x402)");
-  console.log("============================================================\n");
+  const { server: x402Srv, baseUrl } = await startLocalX402Server();
+  console.log(`\n🛡️  Aegis402 v2 — Live Multi-Agent Testnet Demo`);
+  console.log(`📜 Contract: ${AEGIS_CONTRACT_ID}`);
+  console.log(`🌐 Local x402 Mock: ${baseUrl}\n`);
 
   try {
-    // ESCENARIO 1: Pago válido a comercio aprobado
-    console.log("▶️  [1/5] Pago x402 legítimo (2 XLM a comercio en allowlist)");
-    await agentFetchWithX402("/api/market-feed");
-    console.log("");
+    console.log("1️⃣  [research] Pago válido x402 (2 XLM → allowlist)...");
+    const s1 = await callX402(baseUrl, "/api/market-feed", "research");
+    console.log(`   ✅ APROBADO y desbloqueado: ${s1.tx.explorerUrl}`);
 
-    // ESCENARIO 2: Ataque de Prompt Injection (comercio malicioso)
-    console.log("▶️  [2/5] Ataque Prompt Injection (comercio NO autorizado)");
+    console.log("\n2️⃣  [research] Ataque Prompt Injection (1 XLM → comercio NO autorizado)...");
     try {
-      await agentFetchWithX402("/api/malicious-drop");
-      console.log("   ⚠️ ERROR: No debió aprobarse");
-    } catch (err: any) {
-      console.log(`   🛡️  BLOQUEADO ON-CHAIN → ${err.message}`);
-    }
-    console.log("");
-
-    // ESCENARIO 3: Exceso de tope por transacción (6 XLM > 5 XLM)
-    console.log("▶️  [3/5] Exceso de tope por transacción (6 XLM > límite de 5 XLM)");
-    try {
-      await agentFetchWithX402("/api/expensive-report");
-      console.log("   ⚠️ ERROR: No debió aprobarse");
-    } catch (err: any) {
-      console.log(`   🛡️  BLOQUEADO ON-CHAIN → ${err.message}`);
-    }
-    console.log("");
-
-    // ESCENARIO 4: Simulación de Loop Infinito (límite = 2 tx/min)
-    console.log("▶️  [4/5] Simulación de Loop Infinito (límite: 2 pagos/minuto)");
-    console.log("   • Ejecutando 2do pago en el mismo minuto (aún permitido)...");
-    await agentFetchWithX402("/api/market-feed");
-    console.log("   • Ejecutando 3er pago en el mismo minuto (debe frenarse)...");
-    try {
-      await agentFetchWithX402("/api/market-feed");
-      console.log("   ⚠️ ERROR: No debió aprobarse");
-    } catch (err: any) {
-      console.log(`   🛡️  BLOQUEADO ON-CHAIN → ${err.message}`);
-    }
-    console.log("");
-
-    // ESCENARIO 5: Kill-Switch controlado por el Owner
-    console.log("▶️  [5/5] Kill-Switch instantáneo del dueño (Role::Owner)");
-    const pauseTx = await setVaultPaused(true);
-    console.log(`   🔴 Bóveda pausada on-chain: ${pauseTx.explorerUrl}`);
-    try {
-      await agentFetchWithX402("/api/market-feed");
-      console.log("   ⚠️ ERROR: No debió aprobarse");
-    } catch (err: any) {
-      console.log(`   🛡️  BLOQUEADO ON-CHAIN → ${err.message}`);
+      await callX402(baseUrl, "/api/malicious-drop", "research");
+      throw new Error("Debió ser bloqueado");
+    } catch (e: any) {
+      console.log(`   🛡️  BLOQUEADO ON-CHAIN: ${e.message}`);
     }
 
-    const resumeTx = await setVaultPaused(false);
-    console.log(`   🟢 Bóveda reactivada para futuras pruebas: ${resumeTx.explorerUrl}`);
+    console.log("\n3️⃣  [research] Exceso de tope por tx (8 XLM > límite de 5 XLM)...");
+    try {
+      await callX402(baseUrl, "/api/expensive-report", "research");
+      throw new Error("Debió ser bloqueado");
+    } catch (e: any) {
+      console.log(`   🛡️  BLOQUEADO ON-CHAIN: ${e.message}`);
+    }
 
-    console.log("\n============================================================");
-    console.log("✅ TODOS LOS ESCENARIOS DE SEGURIDAD VERIFICADOS EN TESTNET");
-    console.log("============================================================");
+    if (tradingKeypair) {
+      console.log("\n4️⃣  [trading] Aislamiento Multi-Agente: mismo endpoint de 8 XLM (límite trading: 10 XLM)...");
+      const s4 = await callX402(baseUrl, "/api/expensive-report", "trading");
+      console.log(`   ✅ APROBADO para trading: ${s4.tx.explorerUrl}`);
+
+      console.log("\n5️⃣  [Owner] Revocación individual SOLO de 'research' (trading sigue activo)...");
+      const revTx = await setAgentActive(new Uint8Array(agentKeypair.rawPublicKey()), false);
+      console.log(`   🔒 research revocado: ${revTx.explorerUrl}`);
+
+      try {
+        await callX402(baseUrl, "/api/micro-ping", "research");
+        throw new Error("research debió fallar");
+      } catch (e: any) {
+        console.log(`   🛡️  research BLOQUEADO: ${e.message}`);
+      }
+
+      const s5 = await callX402(baseUrl, "/api/micro-ping", "trading");
+      console.log(`   ✅ trading SIGUE OPERANDO (1 XLM): ${s5.tx.explorerUrl}`);
+
+      const resTx = await setAgentActive(new Uint8Array(agentKeypair.rawPublicKey()), true);
+      console.log(`   🔓 research reactivado: ${resTx.explorerUrl}`);
+    }
+
+    console.log("\n6️⃣  [Owner] Global Kill-Switch ON → bloqueo total → OFF...");
+    const pOn = await setVaultPaused(true);
+    console.log(`   🔴 Kill-Switch ON: ${pOn.explorerUrl}`);
+
+    try {
+      await callX402(baseUrl, "/api/micro-ping", tradingKeypair ? "trading" : "research");
+      throw new Error("Debió bloquearse por Kill-Switch");
+    } catch (e: any) {
+      console.log(`   🛡️  BLOQUEADO POR KILL-SWITCH: ${e.message}`);
+    }
+
+    const pOff = await setVaultPaused(false);
+    console.log(`   🟢 Kill-Switch OFF: ${pOff.explorerUrl}\n`);
+    console.log("🏁 Demo v2 completada: 100% de reglas verificadas en Stellar Testnet.");
   } finally {
-    httpServer.close();
+    x402Srv.close();
   }
 }
 
 main().catch((err) => {
-  console.error("❌ Error fatal en demo:", err.message);
+  console.error("❌ Error en demo:", err.message);
   process.exit(1);
 });

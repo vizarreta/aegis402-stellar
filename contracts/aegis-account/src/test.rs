@@ -9,18 +9,29 @@ use soroban_sdk::{
     vec, Address, Bytes, BytesN, Env, IntoVal,
 };
 
-struct TestFixture<'a> {
+struct TestFixture {
     env: Env,
     contract_id: Address,
-    client: AegisAccountClient<'a>,
     owner_sk: SigningKey,
-    agent_sk: SigningKey,
-    token_id: Address,
+    research_sk: SigningKey,
+    trading_sk: SigningKey,
+    xlm_token: Address,
+    rogue_token: Address,
     approved_merchant: Address,
     malicious_merchant: Address,
 }
 
-fn setup() -> TestFixture<'static> {
+impl TestFixture {
+    fn client(&self) -> AegisAccountClient<'_> {
+        AegisAccountClient::new(&self.env, &self.contract_id)
+    }
+
+    fn pk(&self, sk: &SigningKey) -> BytesN<32> {
+        BytesN::from_array(&self.env, sk.verifying_key().as_bytes())
+    }
+}
+
+fn setup() -> TestFixture {
     let env = Env::default();
     env.mock_all_auths();
     env.ledger().with_mut(|li| {
@@ -28,40 +39,49 @@ fn setup() -> TestFixture<'static> {
     });
 
     let owner_sk = SigningKey::from_bytes(&[1u8; 32]);
-    let agent_sk = SigningKey::from_bytes(&[2u8; 32]);
+    let research_sk = SigningKey::from_bytes(&[2u8; 32]);
+    let trading_sk = SigningKey::from_bytes(&[3u8; 32]);
 
     let owner_pk = BytesN::from_array(&env, owner_sk.verifying_key().as_bytes());
-    let agent_pk = BytesN::from_array(&env, agent_sk.verifying_key().as_bytes());
+    let research_pk = BytesN::from_array(&env, research_sk.verifying_key().as_bytes());
 
-    // Política de prueba (en stroops / 7 decimales: 1 USDC = 10_000_000):
-    // - max_per_tx: 0.50 USDC (5_000_000)
-    // - daily_limit: 1.20 USDC (12_000_000)
-    // - max_tx_per_minute: 2 pagos/min
-    let contract_id = env.register(
-        AegisAccount,
-        (&owner_pk, &agent_pk, 5_000_000i128, 12_000_000i128, 2u32),
-    );
-    let client = AegisAccountClient::new(&env, &contract_id);
-
-    let token_id = Address::generate(&env);
+    let xlm_token = Address::generate(&env);
+    let rogue_token = Address::generate(&env);
     let approved_merchant = Address::generate(&env);
     let malicious_merchant = Address::generate(&env);
 
-    client.set_merchant(&approved_merchant, &true);
+    // Agente inicial "research": max 5 XLM/tx, 12 XLM/día, 2 tx/min, expira en 2 días
+    let contract_id = env.register(
+        AegisAccount,
+        (
+            &owner_pk,
+            &xlm_token,
+            &research_pk,
+            &symbol_short!("research"),
+            50_000_000i128,
+            120_000_000i128,
+            2u32,
+            1_700_000_000u64 + 172_800,
+        ),
+    );
 
-    // Extiende el lifetime solo para el helper de test
-    let client_static: AegisAccountClient<'static> = unsafe { core::mem::transmute(client) };
-
-    TestFixture {
+    let fixture = TestFixture {
         env,
         contract_id,
-        client: client_static,
         owner_sk,
-        agent_sk,
-        token_id,
+        research_sk,
+        trading_sk,
+        xlm_token,
+        rogue_token,
         approved_merchant,
         malicious_merchant,
-    }
+    };
+
+    fixture
+        .client()
+        .set_merchant(&fixture.approved_merchant, &true);
+
+    fixture
 }
 
 fn sign_payload(env: &Env, sk: &SigningKey, role: Role, seed: &[u8]) -> (BytesN<32>, AuthSignature) {
@@ -72,6 +92,7 @@ fn sign_payload(env: &Env, sk: &SigningKey, role: Role, seed: &[u8]) -> (BytesN<
         BytesN::from_array(env, &raw_bytes),
         AuthSignature {
             role,
+            signer: BytesN::from_array(env, sk.verifying_key().as_bytes()),
             signature: BytesN::from_array(env, &sig.to_bytes()),
         },
     )
@@ -91,12 +112,12 @@ fn transfer_ctx(env: &Env, token: &Address, from: &Address, to: &Address, amount
 }
 
 #[test]
-fn test_valid_agent_payment_succeeds() {
+fn test_valid_agent_payment_updates_counters() {
     let f = setup();
-    let (payload, sig) = sign_payload(&f.env, &f.agent_sk, Role::Agent, b"tx-valid-1");
+    let (payload, sig) = sign_payload(&f.env, &f.research_sk, Role::Agent, b"tx-valid-1");
     let contexts = vec![
         &f.env,
-        transfer_ctx(&f.env, &f.token_id, &f.contract_id, &f.approved_merchant, 4_000_000),
+        transfer_ctx(&f.env, &f.xlm_token, &f.contract_id, &f.approved_merchant, 20_000_000),
     ];
 
     let res = f.env.try_invoke_contract_check_auth::<AegisError>(
@@ -107,18 +128,23 @@ fn test_valid_agent_payment_succeeds() {
     );
     assert!(res.is_ok());
 
-    let status = f.client.get_status();
-    assert_eq!(status.state.spent_today, 4_000_000);
-    assert_eq!(status.state.tx_this_minute, 1);
+    let view = f.client().get_agent(&f.pk(&f.research_sk));
+    assert_eq!(view.state.spent_today, 20_000_000);
+    assert_eq!(view.state.total_spent, 20_000_000);
+    assert_eq!(view.state.total_tx_count, 1);
+
+    let overview = f.client().get_overview();
+    assert_eq!(overview.total_approved_tx, 1);
+    assert_eq!(overview.total_volume, 20_000_000);
 }
 
 #[test]
 fn test_prompt_injection_unapproved_merchant_blocked() {
     let f = setup();
-    let (payload, sig) = sign_payload(&f.env, &f.agent_sk, Role::Agent, b"tx-injection");
+    let (payload, sig) = sign_payload(&f.env, &f.research_sk, Role::Agent, b"tx-injection");
     let contexts = vec![
         &f.env,
-        transfer_ctx(&f.env, &f.token_id, &f.contract_id, &f.malicious_merchant, 1_000_000),
+        transfer_ctx(&f.env, &f.xlm_token, &f.contract_id, &f.malicious_merchant, 10_000_000),
     ];
 
     let res = f.env.try_invoke_contract_check_auth::<AegisError>(
@@ -131,13 +157,41 @@ fn test_prompt_injection_unapproved_merchant_blocked() {
 }
 
 #[test]
-fn test_exceeds_per_tx_limit_blocked() {
+fn test_unapproved_token_blocked_then_allowed() {
     let f = setup();
-    let (payload, sig) = sign_payload(&f.env, &f.agent_sk, Role::Agent, b"tx-over-limit");
-    // 0.60 USDC > 0.50 USDC max_per_tx
     let contexts = vec![
         &f.env,
-        transfer_ctx(&f.env, &f.token_id, &f.contract_id, &f.approved_merchant, 6_000_000),
+        transfer_ctx(&f.env, &f.rogue_token, &f.contract_id, &f.approved_merchant, 10_000_000),
+    ];
+
+    let (p1, s1) = sign_payload(&f.env, &f.research_sk, Role::Agent, b"token-bad");
+    let res1 = f.env.try_invoke_contract_check_auth::<AegisError>(
+        &f.contract_id,
+        &p1,
+        s1.into_val(&f.env),
+        &contexts,
+    );
+    assert_eq!(res1, Err(Ok(AegisError::TokenNotAllowed)));
+
+    // Owner habilita el segundo token (ej. USDC SAC)
+    f.client().set_token_allowed(&f.rogue_token, &true);
+    let (p2, s2) = sign_payload(&f.env, &f.research_sk, Role::Agent, b"token-ok");
+    let res2 = f.env.try_invoke_contract_check_auth::<AegisError>(
+        &f.contract_id,
+        &p2,
+        s2.into_val(&f.env),
+        &contexts,
+    );
+    assert!(res2.is_ok());
+}
+
+#[test]
+fn test_exceeds_per_tx_limit_blocked() {
+    let f = setup();
+    let (payload, sig) = sign_payload(&f.env, &f.research_sk, Role::Agent, b"tx-over");
+    let contexts = vec![
+        &f.env,
+        transfer_ctx(&f.env, &f.xlm_token, &f.contract_id, &f.approved_merchant, 60_000_000),
     ];
 
     let res = f.env.try_invoke_contract_check_auth::<AegisError>(
@@ -150,45 +204,33 @@ fn test_exceeds_per_tx_limit_blocked() {
 }
 
 #[test]
-fn test_infinite_loop_rate_limit_blocked_and_resets() {
+fn test_rate_limit_blocks_loop_and_resets_after_60s() {
     let f = setup();
     let contexts = vec![
         &f.env,
-        transfer_ctx(&f.env, &f.token_id, &f.contract_id, &f.approved_merchant, 1_000_000),
+        transfer_ctx(&f.env, &f.xlm_token, &f.contract_id, &f.approved_merchant, 10_000_000),
     ];
 
-    // Pago 1 y 2 dentro del mismo minuto: pasan
-    for seed in [b"loop-1".as_slice(), b"loop-2".as_slice()] {
-        let (payload, sig) = sign_payload(&f.env, &f.agent_sk, Role::Agent, seed);
-        let res = f.env.try_invoke_contract_check_auth::<AegisError>(
-            &f.contract_id,
-            &payload,
-            sig.into_val(&f.env),
-            &contexts,
-        );
-        assert!(res.is_ok());
+    for seed in [b"r-1".as_slice(), b"r-2".as_slice()] {
+        let (p, s) = sign_payload(&f.env, &f.research_sk, Role::Agent, seed);
+        assert!(f
+            .env
+            .try_invoke_contract_check_auth::<AegisError>(&f.contract_id, &p, s.into_val(&f.env), &contexts)
+            .is_ok());
     }
 
-    // Pago 3 en el mismo minuto: bloqueado por rate limit
-    let (payload3, sig3) = sign_payload(&f.env, &f.agent_sk, Role::Agent, b"loop-3");
-    let res3 = f.env.try_invoke_contract_check_auth::<AegisError>(
-        &f.contract_id,
-        &payload3,
-        sig3.into_val(&f.env),
-        &contexts,
+    let (p3, s3) = sign_payload(&f.env, &f.research_sk, Role::Agent, b"r-3");
+    assert_eq!(
+        f.env.try_invoke_contract_check_auth::<AegisError>(&f.contract_id, &p3, s3.into_val(&f.env), &contexts),
+        Err(Ok(AegisError::RateLimitExceeded))
     );
-    assert_eq!(res3, Err(Ok(AegisError::RateLimitExceeded)));
 
-    // Avanzar 61 segundos: la ventana por minuto se reinicia
     f.env.ledger().with_mut(|li| li.timestamp += 61);
-    let (payload4, sig4) = sign_payload(&f.env, &f.agent_sk, Role::Agent, b"loop-4");
-    let res4 = f.env.try_invoke_contract_check_auth::<AegisError>(
-        &f.contract_id,
-        &payload4,
-        sig4.into_val(&f.env),
-        &contexts,
-    );
-    assert!(res4.is_ok());
+    let (p4, s4) = sign_payload(&f.env, &f.research_sk, Role::Agent, b"r-4");
+    assert!(f
+        .env
+        .try_invoke_contract_check_auth::<AegisError>(&f.contract_id, &p4, s4.into_val(&f.env), &contexts)
+        .is_ok());
 }
 
 #[test]
@@ -196,83 +238,141 @@ fn test_daily_budget_exceeded_and_resets_after_24h() {
     let f = setup();
     let contexts = vec![
         &f.env,
-        transfer_ctx(&f.env, &f.token_id, &f.contract_id, &f.approved_merchant, 5_000_000),
+        transfer_ctx(&f.env, &f.xlm_token, &f.contract_id, &f.approved_merchant, 50_000_000),
     ];
 
-    // 2 pagos de 0.50 USDC = 1.00 USDC gastado (límite diario = 1.20 USDC)
-    for seed in [b"day-1".as_slice(), b"day-2".as_slice()] {
-        let (payload, sig) = sign_payload(&f.env, &f.agent_sk, Role::Agent, seed);
+    for seed in [b"d-1".as_slice(), b"d-2".as_slice()] {
+        let (p, s) = sign_payload(&f.env, &f.research_sk, Role::Agent, seed);
         assert!(f
             .env
-            .try_invoke_contract_check_auth::<AegisError>(
-                &f.contract_id,
-                &payload,
-                sig.into_val(&f.env),
-                &contexts,
-            )
+            .try_invoke_contract_check_auth::<AegisError>(&f.contract_id, &p, s.into_val(&f.env), &contexts)
             .is_ok());
     }
 
-    // Avanzar 2 minutos para no chocar con rate limit, pero seguir en el mismo día
     f.env.ledger().with_mut(|li| li.timestamp += 120);
-
-    // 3er pago de 0.50 USDC llevaría el total a 1.50 USDC > 1.20 USDC
-    let (payload3, sig3) = sign_payload(&f.env, &f.agent_sk, Role::Agent, b"day-3");
-    let res3 = f.env.try_invoke_contract_check_auth::<AegisError>(
-        &f.contract_id,
-        &payload3,
-        sig3.into_val(&f.env),
-        &contexts,
+    let (p3, s3) = sign_payload(&f.env, &f.research_sk, Role::Agent, b"d-3");
+    assert_eq!(
+        f.env.try_invoke_contract_check_auth::<AegisError>(&f.contract_id, &p3, s3.into_val(&f.env), &contexts),
+        Err(Ok(AegisError::ExceedsDailyLimit))
     );
-    assert_eq!(res3, Err(Ok(AegisError::ExceedsDailyLimit)));
 
-    // Avanzar 24 horas: presupuesto diario reiniciado
     f.env.ledger().with_mut(|li| li.timestamp += 86_400);
-    let (payload4, sig4) = sign_payload(&f.env, &f.agent_sk, Role::Agent, b"day-4");
-    let res4 = f.env.try_invoke_contract_check_auth::<AegisError>(
-        &f.contract_id,
-        &payload4,
-        sig4.into_val(&f.env),
-        &contexts,
-    );
-    assert!(res4.is_ok());
+    let (p4, s4) = sign_payload(&f.env, &f.research_sk, Role::Agent, b"d-4");
+    assert!(f
+        .env
+        .try_invoke_contract_check_auth::<AegisError>(&f.contract_id, &p4, s4.into_val(&f.env), &contexts)
+        .is_ok());
 }
 
 #[test]
-fn test_kill_switch_blocks_agent_but_owner_still_authorized() {
+fn test_session_expiration_blocks_agent_automatically() {
     let f = setup();
-    f.client.set_paused(&true);
+    // Avanzar más allá del expires_at (2 días + 1s)
+    f.env.ledger().with_mut(|li| li.timestamp += 172_801);
+
+    let (p, s) = sign_payload(&f.env, &f.research_sk, Role::Agent, b"expired-tx");
+    let contexts = vec![
+        &f.env,
+        transfer_ctx(&f.env, &f.xlm_token, &f.contract_id, &f.approved_merchant, 10_000_000),
+    ];
+
+    let res = f.env.try_invoke_contract_check_auth::<AegisError>(
+        &f.contract_id,
+        &p,
+        s.into_val(&f.env),
+        &contexts,
+    );
+    assert_eq!(res, Err(Ok(AegisError::SessionExpired)));
+}
+
+#[test]
+fn test_multi_agent_isolation_and_individual_revocation() {
+    let f = setup();
+
+    // Registrar un segundo agente "trading" con mayor tope (10 XLM/tx, 30 XLM/día)
+    f.client().upsert_agent(
+        &f.pk(&f.trading_sk),
+        &symbol_short!("trading"),
+        &100_000_000,
+        &300_000_000,
+        &5,
+        &0,
+        &true,
+    );
+    assert_eq!(f.client().list_agents().len(), 2);
+
+    // "trading" puede pagar 8 XLM, mientras "research" tiene tope de 5 XLM
+    let ctx_8 = vec![
+        &f.env,
+        transfer_ctx(&f.env, &f.xlm_token, &f.contract_id, &f.approved_merchant, 80_000_000),
+    ];
+    let (p_tr, s_tr) = sign_payload(&f.env, &f.trading_sk, Role::Agent, b"tr-8");
+    assert!(f
+        .env
+        .try_invoke_contract_check_auth::<AegisError>(&f.contract_id, &p_tr, s_tr.into_val(&f.env), &ctx_8)
+        .is_ok());
+
+    // Revocar solo a "research": "research" queda bloqueado pero "trading" sigue operando
+    f.client().set_agent_active(&f.pk(&f.research_sk), &false);
+
+    let ctx_1 = vec![
+        &f.env,
+        transfer_ctx(&f.env, &f.xlm_token, &f.contract_id, &f.approved_merchant, 10_000_000),
+    ];
+    let (p_res, s_res) = sign_payload(&f.env, &f.research_sk, Role::Agent, b"res-revoked");
+    assert_eq!(
+        f.env.try_invoke_contract_check_auth::<AegisError>(&f.contract_id, &p_res, s_res.into_val(&f.env), &ctx_1),
+        Err(Ok(AegisError::AgentRevoked))
+    );
+
+    let (p_tr2, s_tr2) = sign_payload(&f.env, &f.trading_sk, Role::Agent, b"tr-still-ok");
+    assert!(f
+        .env
+        .try_invoke_contract_check_auth::<AegisError>(&f.contract_id, &p_tr2, s_tr2.into_val(&f.env), &ctx_1)
+        .is_ok());
+}
+
+#[test]
+fn test_unregistered_agent_rejected() {
+    let f = setup();
+    let (p, s) = sign_payload(&f.env, &f.trading_sk, Role::Agent, b"unknown-agent");
+    let contexts = vec![
+        &f.env,
+        transfer_ctx(&f.env, &f.xlm_token, &f.contract_id, &f.approved_merchant, 10_000_000),
+    ];
+    assert_eq!(
+        f.env.try_invoke_contract_check_auth::<AegisError>(&f.contract_id, &p, s.into_val(&f.env), &contexts),
+        Err(Ok(AegisError::AgentNotFound))
+    );
+}
+
+#[test]
+fn test_global_kill_switch_blocks_agents_but_owner_retains_control() {
+    let f = setup();
+    f.client().set_paused(&true);
 
     let contexts = vec![
         &f.env,
-        transfer_ctx(&f.env, &f.token_id, &f.contract_id, &f.approved_merchant, 1_000_000),
+        transfer_ctx(&f.env, &f.xlm_token, &f.contract_id, &f.approved_merchant, 10_000_000),
     ];
 
-    // Agente bloqueado inmediatamente
-    let (p_agent, s_agent) = sign_payload(&f.env, &f.agent_sk, Role::Agent, b"paused-agent");
-    let res_agent = f.env.try_invoke_contract_check_auth::<AegisError>(
-        &f.contract_id,
-        &p_agent,
-        s_agent.into_val(&f.env),
-        &contexts,
+    let (p_a, s_a) = sign_payload(&f.env, &f.research_sk, Role::Agent, b"pause-a");
+    assert_eq!(
+        f.env.try_invoke_contract_check_auth::<AegisError>(&f.contract_id, &p_a, s_a.into_val(&f.env), &contexts),
+        Err(Ok(AegisError::VaultPaused))
     );
-    assert_eq!(res_agent, Err(Ok(AegisError::VaultPaused)));
 
-    // Owner mantiene control total incluso con el agente congelado
-    let (p_owner, s_owner) = sign_payload(&f.env, &f.owner_sk, Role::Owner, b"paused-owner");
-    let res_owner = f.env.try_invoke_contract_check_auth::<AegisError>(
-        &f.contract_id,
-        &p_owner,
-        s_owner.into_val(&f.env),
-        &contexts,
-    );
-    assert!(res_owner.is_ok());
+    let (p_o, s_o) = sign_payload(&f.env, &f.owner_sk, Role::Owner, b"pause-o");
+    assert!(f
+        .env
+        .try_invoke_contract_check_auth::<AegisError>(&f.contract_id, &p_o, s_o.into_val(&f.env), &contexts)
+        .is_ok());
 }
 
 #[test]
 fn test_agent_cannot_modify_own_policy() {
     let f = setup();
-    let (payload, sig) = sign_payload(&f.env, &f.agent_sk, Role::Agent, b"self-mod");
+    let (p, s) = sign_payload(&f.env, &f.research_sk, Role::Agent, b"self-mod");
     let self_ctx = vec![
         &f.env,
         Context::Contract(ContractContext {
@@ -282,11 +382,8 @@ fn test_agent_cannot_modify_own_policy() {
         }),
     ];
 
-    let res = f.env.try_invoke_contract_check_auth::<AegisError>(
-        &f.contract_id,
-        &payload,
-        sig.into_val(&f.env),
-        &self_ctx,
+    assert_eq!(
+        f.env.try_invoke_contract_check_auth::<AegisError>(&f.contract_id, &p, s.into_val(&f.env), &self_ctx),
+        Err(Ok(AegisError::ActionNotAllowed))
     );
-    assert_eq!(res, Err(Ok(AegisError::ActionNotAllowed)));
 }
