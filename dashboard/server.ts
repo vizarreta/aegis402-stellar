@@ -44,6 +44,10 @@ interface ActivityEntry {
   trace?: TraceStep[];
 }
 
+const WASM_HASH = "efcf12fdbdfdd1a926c8a0fad87fdcb6ba4a5e6922238ee74e178ab6d1ec3fa9";
+const customMerchants = new Set<string>();
+const customTokens = new Set<string>();
+
 const LOG_FILE = path.resolve("dashboard/telemetry.json");
 
 function loadLogs(): ActivityEntry[] {
@@ -235,16 +239,54 @@ function formatAgent(a: any) {
 }
 
 async function getOnChainOverview() {
-  const [overview, rawAgents, rawBalance, okAllowed, badAllowed, xlmAllowed, latest] =
-    await Promise.all([
-      simulateRead(AEGIS_CONTRACT_ID, "get_overview"),
-      simulateRead(AEGIS_CONTRACT_ID, "list_agents"),
-      simulateRead(XLM_SAC_ID, "balance", [new Address(AEGIS_CONTRACT_ID).toScVal()]),
-      simulateRead(AEGIS_CONTRACT_ID, "is_merchant_allowed", [new Address(MERCHANT_OK_G).toScVal()]),
-      simulateRead(AEGIS_CONTRACT_ID, "is_merchant_allowed", [new Address(MERCHANT_BAD_G).toScVal()]),
-      simulateRead(AEGIS_CONTRACT_ID, "is_token_allowed", [new Address(XLM_SAC_ID).toScVal()]),
-      server.getLatestLedger(),
-    ]);
+  const extraMerchants = [...customMerchants].filter(
+    (m) => m !== MERCHANT_OK_G && m !== MERCHANT_BAD_G
+  );
+  const extraTokens = [...customTokens].filter((t) => t !== XLM_SAC_ID);
+
+  const [
+    overview,
+    rawAgents,
+    rawBalance,
+    okAllowed,
+    badAllowed,
+    xlmAllowed,
+    extraMerchantStates,
+    extraTokenStates,
+    latest,
+  ] = await Promise.all([
+    simulateRead(AEGIS_CONTRACT_ID, "get_overview"),
+    simulateRead(AEGIS_CONTRACT_ID, "list_agents"),
+    simulateRead(XLM_SAC_ID, "balance", [new Address(AEGIS_CONTRACT_ID).toScVal()]),
+    simulateRead(AEGIS_CONTRACT_ID, "is_merchant_allowed", [new Address(MERCHANT_OK_G).toScVal()]),
+    simulateRead(AEGIS_CONTRACT_ID, "is_merchant_allowed", [new Address(MERCHANT_BAD_G).toScVal()]),
+    simulateRead(AEGIS_CONTRACT_ID, "is_token_allowed", [new Address(XLM_SAC_ID).toScVal()]),
+    Promise.all(
+      extraMerchants.map(async (address) => {
+        try {
+          const allowed = await simulateRead(AEGIS_CONTRACT_ID, "is_merchant_allowed", [
+            new Address(address).toScVal(),
+          ]);
+          return { label: "Custom Merchant", address, allowed: Boolean(allowed) };
+        } catch {
+          return { label: "Custom Merchant", address, allowed: false };
+        }
+      })
+    ),
+    Promise.all(
+      extraTokens.map(async (contractId) => {
+        try {
+          const allowed = await simulateRead(AEGIS_CONTRACT_ID, "is_token_allowed", [
+            new Address(contractId).toScVal(),
+          ]);
+          return { symbol: "Custom SEP-41 Token", contractId, allowed: Boolean(allowed) };
+        } catch {
+          return { symbol: "Custom SEP-41 Token", contractId, allowed: false };
+        }
+      })
+    ),
+    server.getLatestLedger(),
+  ]);
 
   const [indexedTransfers, nativeEvents] = await Promise.all([
     fetchIndexedTransfers(latest.sequence),
@@ -256,6 +298,7 @@ async function getOnChainOverview() {
 
   return {
     version: "v2-multi-agent",
+    wasmHash: WASM_HASH,
     contractId: AEGIS_CONTRACT_ID,
     xlmSacId: XLM_SAC_ID,
     latestLedger: latest.sequence,
@@ -269,9 +312,11 @@ async function getOnChainOverview() {
     merchants: [
       { label: "Approved AI Market Feed", address: MERCHANT_OK_G, allowed: Boolean(okAllowed) },
       { label: "Unverified External Tool (Trap)", address: MERCHANT_BAD_G, allowed: Boolean(badAllowed) },
+      ...extraMerchantStates,
     ],
     tokens: [
       { symbol: "XLM (Native SAC)", contractId: XLM_SAC_ID, allowed: Boolean(xlmAllowed) },
+      ...extraTokenStates,
     ],
     metrics: {
       approvedPayments: Number(overview.total_approved_tx),
@@ -343,7 +388,12 @@ const httpServer = http.createServer(async (req, res) => {
   const url = (req.url || "/").split("?")[0];
 
   if (req.method === "GET" && url === "/health") {
-    sendJson(res, 200, { ok: true, contractId: AEGIS_CONTRACT_ID, version: "v2-multi-agent" });
+    sendJson(res, 200, {
+      ok: true,
+      contractId: AEGIS_CONTRACT_ID,
+      wasmHash: WASM_HASH,
+      version: "v2-multi-agent",
+    });
     return;
   }
 
@@ -426,13 +476,19 @@ const httpServer = http.createServer(async (req, res) => {
   if (req.method === "POST" && url === "/api/merchant") {
     try {
       const body = await readBody(req);
-      const tx = await allowMerchant(String(body.address), Boolean(body.allowed));
+      const addr = String(body.address || "").trim();
+      if (!/^G[A-Z2-7]{55}$/.test(addr)) {
+        sendJson(res, 400, { error: "Invalid Stellar G... public address" });
+        return;
+      }
+      const tx = await allowMerchant(addr, Boolean(body.allowed));
+      customMerchants.add(addr);
       const entry: ActivityEntry = {
         id: `${Date.now()}`,
         timestamp: new Date().toISOString(),
         type: "ADMIN",
         scenario: body.allowed ? "Merchant Added to Allowlist" : "Merchant Revoked",
-        merchant: String(body.address),
+        merchant: addr,
         detail: `Allowlist updated via Role::Owner __check_auth`,
         txHash: tx.hash,
       };
@@ -447,13 +503,19 @@ const httpServer = http.createServer(async (req, res) => {
   if (req.method === "POST" && url === "/api/token") {
     try {
       const body = await readBody(req);
-      const tx = await setTokenAllowed(String(body.contractId), Boolean(body.allowed));
+      const contractId = String(body.contractId || "").trim();
+      if (!/^C[A-Z2-7]{55}$/.test(contractId)) {
+        sendJson(res, 400, { error: "Invalid Stellar C... contract ID" });
+        return;
+      }
+      const tx = await setTokenAllowed(contractId, Boolean(body.allowed));
+      customTokens.add(contractId);
       const entry: ActivityEntry = {
         id: `${Date.now()}`,
         timestamp: new Date().toISOString(),
         type: "ADMIN",
         scenario: body.allowed ? "Token Asset Enabled" : "Token Asset Blocked",
-        detail: `${body.contractId} → ${body.allowed ? "ALLOWED" : "BLOCKED"} on-chain`,
+        detail: `${contractId} → ${body.allowed ? "ALLOWED" : "BLOCKED"} on-chain`,
         txHash: tx.hash,
       };
       recordEntry(entry);
