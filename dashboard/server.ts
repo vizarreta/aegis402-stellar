@@ -90,72 +90,93 @@ async function simulateRead(contractId: string, method: string, args: any[] = []
   return scValToNative(sim.result.retval);
 }
 
-async function fetchIndexedTransfers(startLedger: number) {
-  const transferTopic = xdr.ScVal.scvSymbol("transfer").toXDR("base64");
-  const vaultTopic = new Address(AEGIS_CONTRACT_ID).toScVal().toXDR("base64");
-
-  try {
-    const evRes = await server.getEvents({
-      startLedger,
-      filters: [
-        {
-          type: "contract",
-          contractIds: [XLM_SAC_ID],
-          topics: [
-            [transferTopic, vaultTopic, "**"],
-            [transferTopic, "*", vaultTopic, "**"],
-          ],
-        },
-      ],
-      limit: 100,
-    });
-
-    const items: Array<{
-      ledger: number;
-      txHash: string;
-      from: string;
-      to: string;
-      direction: "OUT" | "IN";
-      amountXlm: number;
-      createdAt: string;
-    }> = [];
-
-    for (const ev of evRes.events ?? []) {
-      const topics = (ev.topic ?? []).map((t: any) => {
-        try {
-          return scValToNative(t);
-        } catch {
-          return "";
-        }
-      });
-      let amt = 0;
-      try {
-        const val = scValToNative(ev.value);
-        amt = Number(typeof val === "object" && val?.amount ? val.amount : val) / 1e7;
-      } catch {}
-
-      const from = String(topics[1] || "");
-      const to = String(topics[2] || "");
-      items.push({
-        ledger: ev.ledger,
-        txHash: ev.txHash,
-        from,
-        to,
-        direction: from === AEGIS_CONTRACT_ID ? "OUT" : "IN",
-        amountXlm: amt,
-        createdAt: ev.ledgerClosedAt || "",
-      });
-    }
-    return items.reverse();
-  } catch (err: any) {
-    console.error("[indexer] fetchIndexedTransfers failed:", err?.message || err);
-    return [];
-  }
+function buildStartLedgerCandidates(oldestLedger: number, latestLedger: number): number[] {
+  const minValid = Math.min(latestLedger, oldestLedger + 10);
+  const candidates = [10000, 5000, 2000].map((span) =>
+    Math.min(latestLedger, Math.max(minValid, latestLedger - span))
+  );
+  return [...new Set(candidates)];
 }
 
-function serializeEventValue(raw: unknown) {
+async function fetchIndexedTransfers(oldestLedger: number, latestLedger: number) {
+  const transferTopic = xdr.ScVal.scvSymbol("transfer").toXDR("base64");
+  const vaultTopic = new Address(AEGIS_CONTRACT_ID).toScVal().toXDR("base64");
+  const startCandidates = buildStartLedgerCandidates(oldestLedger, latestLedger);
+  let lastError: string | null = null;
+
+  for (const startLedger of startCandidates) {
+    try {
+      const evRes = await server.getEvents({
+        startLedger,
+        filters: [
+          {
+            type: "contract",
+            contractIds: [XLM_SAC_ID],
+            topics: [
+              [transferTopic, vaultTopic, "**"],
+              [transferTopic, "*", vaultTopic, "**"],
+            ],
+          },
+        ],
+        limit: 100,
+      });
+
+      const items: Array<{
+        ledger: number;
+        txHash: string;
+        from: string;
+        to: string;
+        direction: "OUT" | "IN";
+        amountXlm: number;
+        createdAt: string;
+      }> = [];
+
+      for (const ev of evRes.events ?? []) {
+        const topics = (ev.topic ?? []).map((t: any) => {
+          try {
+            return scValToNative(t);
+          } catch {
+            return "";
+          }
+        });
+        let amt = 0;
+        try {
+          const val = scValToNative(ev.value);
+          amt = Number(typeof val === "object" && val?.amount ? val.amount : val) / 1e7;
+        } catch {}
+
+        const from = String(topics[1] || "");
+        const to = String(topics[2] || "");
+        items.push({
+          ledger: ev.ledger,
+          txHash: ev.txHash,
+          from,
+          to,
+          direction: from === AEGIS_CONTRACT_ID ? "OUT" : "IN",
+          amountXlm: amt,
+          createdAt: ev.ledgerClosedAt || "",
+        });
+      }
+      return { items: items.reverse(), error: null };
+    } catch (err: any) {
+      lastError = err?.message || String(err);
+      console.error(
+        `[indexer] fetchIndexedTransfers failed (startLedger=${startLedger}):`,
+        lastError
+      );
+    }
+  }
+  return { items: [], error: lastError };
+}
+
+function stroopsToXlmLabel(value: unknown): string {
+  const num = Number(value);
+  return Number.isFinite(num) ? `${(num / 1e7).toFixed(2)} XLM` : String(value);
+}
+
+function serializeEventValue(eventName: string, raw: unknown) {
   try {
-    return JSON.parse(
+    const normalized = JSON.parse(
       JSON.stringify(raw, (_, v) => {
         if (typeof v === "bigint") return v.toString();
         if (v instanceof Uint8Array) {
@@ -167,6 +188,26 @@ function serializeEventValue(raw: unknown) {
         return v;
       })
     );
+
+    if (normalized && typeof normalized === "object" && !Array.isArray(normalized)) {
+      const kind = eventName.replace(/_/g, "").toLowerCase();
+      if (kind === "paymentapproved") {
+        if (normalized.amount !== undefined) {
+          normalized.amount = stroopsToXlmLabel(normalized.amount);
+        }
+        if (normalized.spent_today !== undefined) {
+          normalized.spent_today = stroopsToXlmLabel(normalized.spent_today);
+        }
+      } else if (kind === "agentconfigured") {
+        if (normalized.max_per_tx !== undefined) {
+          normalized.max_per_tx = stroopsToXlmLabel(normalized.max_per_tx);
+        }
+        if (normalized.daily_limit !== undefined) {
+          normalized.daily_limit = stroopsToXlmLabel(normalized.daily_limit);
+        }
+      }
+    }
+    return normalized;
   } catch {
     return {};
   }
@@ -185,15 +226,16 @@ function mapNativeEvents(events: any[]) {
           return "";
         }
       });
+      const eventName = topics[0] || "contract_event";
       let payload: any = {};
       try {
-        payload = serializeEventValue(scValToNative(ev.value));
+        payload = serializeEventValue(eventName, scValToNative(ev.value));
       } catch {}
 
       return {
         ledger: ev.ledger,
         txHash: ev.txHash,
-        eventName: topics[0] || "contract_event",
+        eventName,
         topicDetail: topics.slice(1).join(" · "),
         payload,
         createdAt: ev.ledgerClosedAt || "",
@@ -202,30 +244,36 @@ function mapNativeEvents(events: any[]) {
     .reverse();
 }
 
-async function fetchNativeContractEvents(startLedger: number) {
+async function fetchNativeContractEvents(oldestLedger: number, latestLedger: number) {
+  const startCandidates = buildStartLedgerCandidates(oldestLedger, latestLedger);
   const filters: Array<rpc.Api.EventFilter> = [
     { type: "contract", contractIds: [AEGIS_CONTRACT_ID] },
     { type: "contract", contractIds: [AEGIS_CONTRACT_ID], topics: [["**"]] },
   ];
+  let lastError: string | null = null;
 
-  for (const filter of filters) {
-    try {
-      const evRes = await server.getEvents({
-        startLedger,
-        filters: [filter],
-        limit: 100,
-      });
-      if ((evRes.events ?? []).length > 0) {
-        return mapNativeEvents(evRes.events);
+  for (const startLedger of startCandidates) {
+    for (const filter of filters) {
+      try {
+        const evRes = await server.getEvents({
+          startLedger,
+          filters: [filter],
+          limit: 100,
+        });
+        if ((evRes.events ?? []).length > 0) {
+          return { items: mapNativeEvents(evRes.events), error: null };
+        }
+        lastError = null;
+      } catch (err: any) {
+        lastError = err?.message || String(err);
+        console.error(
+          `[indexer] fetchNativeContractEvents failed (startLedger=${startLedger}, topics=${Boolean(filter.topics)}):`,
+          lastError
+        );
       }
-    } catch (err: any) {
-      console.error(
-        `[indexer] fetchNativeContractEvents failed (topics=${Boolean(filter.topics)}):`,
-        err?.message || err
-      );
     }
   }
-  return [];
+  return { items: [], error: lastError };
 }
 
 function formatAgent(a: any) {
@@ -307,15 +355,18 @@ async function getOnChainOverview() {
     server.getHealth(),
   ]);
 
-  const startLedger = Math.min(
-    health.latestLedger,
-    Math.max(health.oldestLedger + 10, health.latestLedger - 10000)
-  );
-
-  const [indexedTransfers, nativeEvents] = await Promise.all([
-    fetchIndexedTransfers(startLedger),
-    fetchNativeContractEvents(startLedger),
+  const [transferRes, nativeRes] = await Promise.all([
+    fetchIndexedTransfers(health.oldestLedger, health.latestLedger),
+    fetchNativeContractEvents(health.oldestLedger, health.latestLedger),
   ]);
+  const indexedTransfers = transferRes.items;
+  const nativeEvents = nativeRes.items;
+  const indexerError = [
+    nativeRes.error ? `nativeEvents: ${nativeRes.error}` : null,
+    transferRes.error ? `transfers: ${transferRes.error}` : null,
+  ]
+    .filter(Boolean)
+    .join(" | ");
 
   const agents = (rawAgents ?? []).map(formatAgent);
   const blockedCount = activityLog.filter((a) => a.type === "BLOCKED").length;
@@ -350,6 +401,7 @@ async function getOnChainOverview() {
     },
     indexedTransfers,
     nativeEvents,
+    ...(indexerError ? { indexerError } : {}),
     activityLog,
   };
 }

@@ -30,27 +30,27 @@ export const tradingKeypair = process.env.TRADING_AGENT_SECRET
 export const server = new rpc.Server(RPC_URL);
 
 export const AEGIS_ERRORS: Record<number, string> = {
-  1: "VaultPaused (Kill-Switch global activo)",
-  2: "InvalidSignature (Firma o signer inválido)",
-  3: "ActionNotAllowed (Acción bloqueada para el agente)",
-  4: "MerchantNotAllowed (Comercio fuera de allowlist — Prompt Injection bloqueado)",
-  5: "ExceedsTxLimit (Supera el tope por transacción del agente)",
-  6: "ExceedsDailyLimit (Supera el presupuesto diario del agente)",
-  7: "RateLimitExceeded (Límite por minuto excedido — Loop infinito frenado)",
-  8: "InvalidTransferArgs (Argumentos de transferencia inválidos)",
-  9: "InvalidPolicy (Política inválida)",
-  10: "AgentNotFound (Session Key no registrada en la bóveda)",
-  11: "AgentRevoked (Agente revocado individualmente por el Owner)",
-  12: "SessionExpired (Session Key expirada por timestamp del ledger)",
-  13: "TokenNotAllowed (Activo/Token no autorizado en la allowlist)",
-  14: "EmptyAuthContext (Contexto de autorización vacío)",
+  1: "VaultPaused (Global Kill-Switch is active)",
+  2: "InvalidSignature (Invalid Ed25519 signature or signer)",
+  3: "ActionNotAllowed (Action blocked for Agent role)",
+  4: "MerchantNotAllowed (Recipient not in Owner allowlist — Prompt Injection blocked)",
+  5: "ExceedsTxLimit (Amount exceeds agent per-transaction cap)",
+  6: "ExceedsDailyLimit (Amount exceeds agent 24h daily budget)",
+  7: "RateLimitExceeded (Per-minute rate limit exceeded — Runaway loop stopped)",
+  8: "InvalidTransferArgs (Invalid transfer arguments)",
+  9: "InvalidPolicy (Invalid spending policy parameters)",
+  10: "AgentNotFound (Session Key not registered in vault)",
+  11: "AgentRevoked (Agent Session Key individually revoked by Owner)",
+  12: "SessionExpired (Session Key expired by ledger timestamp)",
+  13: "TokenNotAllowed (Asset/Token contract not in Owner allowlist)",
+  14: "EmptyAuthContext (Empty authorization context)",
 };
 
 export function decodeAegisError(errorMsg: string, events: any[] = []): string {
   const match = errorMsg.match(/Error\(Contract,\s*#(\d+)\)/);
   if (match) {
     const code = Number(match[1]);
-    return `AegisError #${code}: ${AEGIS_ERRORS[code] ?? "Error desconocido"}`;
+    return `AegisError #${code}: ${AEGIS_ERRORS[code] ?? "Unknown error"}`;
   }
   for (const e of events) {
     const b64 = typeof e?.toXDR === "function" ? e.toXDR("base64") : "";

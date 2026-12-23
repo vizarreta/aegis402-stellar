@@ -666,8 +666,13 @@
       document.getElementById("pageTitle").textContent = titles[name];
     }
 
+    let toastTimer = null;
     function showToast(msg, kind = "info") {
       const bar = document.getElementById("toastBar");
+      if (toastTimer) {
+        clearTimeout(toastTimer);
+        toastTimer = null;
+      }
       const styles = {
         info: "bg-sky-500/10 border-sky-500/30 text-sky-300",
         ok: "bg-emerald-500/10 border-emerald-500/30 text-emerald-300",
@@ -675,6 +680,12 @@
       };
       bar.className = `mx-4 sm:mx-6 mt-4 px-4 py-3 rounded-xl border text-xs sm:text-sm font-medium flex items-center justify-between gap-3 ${styles[kind]}`;
       bar.innerHTML = `<span class="break-words">${esc(msg)}</span><button onclick="this.parentElement.classList.add('hidden')" class="opacity-60 hover:opacity-100 text-xs shrink-0">Dismiss</button>`;
+      if (kind === "info") {
+        toastTimer = setTimeout(() => {
+          bar.classList.add("hidden");
+          toastTimer = null;
+        }, 4000);
+      }
     }
 
     function setPreset(agent, prompt) {
