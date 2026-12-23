@@ -90,120 +90,139 @@ async function simulateRead(contractId: string, method: string, args: any[] = []
   return scValToNative(sim.result.retval);
 }
 
-async function fetchIndexedTransfers(latestLedger: number) {
+async function fetchIndexedTransfers(startLedger: number) {
   const transferTopic = xdr.ScVal.scvSymbol("transfer").toXDR("base64");
   const vaultTopic = new Address(AEGIS_CONTRACT_ID).toScVal().toXDR("base64");
 
-  for (const span of [15000, 5000, 1500]) {
-    try {
-      const startLedger = Math.max(1, latestLedger - span);
-      const evRes = await server.getEvents({
-        startLedger,
-        filters: [
-          {
-            type: "contract",
-            contractIds: [XLM_SAC_ID],
-            topics: [
-              [transferTopic, vaultTopic, "**"],
-              [transferTopic, "*", vaultTopic, "**"],
-            ],
-          },
-        ],
-        limit: 50,
-      });
+  try {
+    const evRes = await server.getEvents({
+      startLedger,
+      filters: [
+        {
+          type: "contract",
+          contractIds: [XLM_SAC_ID],
+          topics: [
+            [transferTopic, vaultTopic, "**"],
+            [transferTopic, "*", vaultTopic, "**"],
+          ],
+        },
+      ],
+      limit: 100,
+    });
 
-      const items: Array<{
-        ledger: number;
-        txHash: string;
-        from: string;
-        to: string;
-        direction: "OUT" | "IN";
-        amountXlm: number;
-        createdAt: string;
-      }> = [];
+    const items: Array<{
+      ledger: number;
+      txHash: string;
+      from: string;
+      to: string;
+      direction: "OUT" | "IN";
+      amountXlm: number;
+      createdAt: string;
+    }> = [];
 
-      for (const ev of evRes.events ?? []) {
-        const topics = (ev.topic ?? []).map((t: any) => {
-          try {
-            return scValToNative(t);
-          } catch {
-            return "";
-          }
-        });
-        let amt = 0;
+    for (const ev of evRes.events ?? []) {
+      const topics = (ev.topic ?? []).map((t: any) => {
         try {
-          const val = scValToNative(ev.value);
-          amt = Number(typeof val === "object" && val?.amount ? val.amount : val) / 1e7;
-        } catch {}
+          return scValToNative(t);
+        } catch {
+          return "";
+        }
+      });
+      let amt = 0;
+      try {
+        const val = scValToNative(ev.value);
+        amt = Number(typeof val === "object" && val?.amount ? val.amount : val) / 1e7;
+      } catch {}
 
-        const from = String(topics[1] || "");
-        const to = String(topics[2] || "");
-        items.push({
-          ledger: ev.ledger,
-          txHash: ev.txHash,
-          from,
-          to,
-          direction: from === AEGIS_CONTRACT_ID ? "OUT" : "IN",
-          amountXlm: amt,
-          createdAt: ev.ledgerClosedAt || "",
-        });
-      }
-      return items.reverse();
-    } catch {
-      continue;
+      const from = String(topics[1] || "");
+      const to = String(topics[2] || "");
+      items.push({
+        ledger: ev.ledger,
+        txHash: ev.txHash,
+        from,
+        to,
+        direction: from === AEGIS_CONTRACT_ID ? "OUT" : "IN",
+        amountXlm: amt,
+        createdAt: ev.ledgerClosedAt || "",
+      });
     }
+    return items.reverse();
+  } catch (err: any) {
+    console.error("[indexer] fetchIndexedTransfers failed:", err?.message || err);
+    return [];
   }
-  return [];
 }
 
-async function fetchNativeContractEvents(latestLedger: number) {
-  for (const span of [15000, 5000, 1500]) {
+function serializeEventValue(raw: unknown) {
+  try {
+    return JSON.parse(
+      JSON.stringify(raw, (_, v) => {
+        if (typeof v === "bigint") return v.toString();
+        if (v instanceof Uint8Array) {
+          return Buffer.from(v).toString("hex").slice(0, 16) + "...";
+        }
+        if (v?.type === "Buffer" && Array.isArray(v?.data)) {
+          return Buffer.from(v.data).toString("hex").slice(0, 16) + "...";
+        }
+        return v;
+      })
+    );
+  } catch {
+    return {};
+  }
+}
+
+function mapNativeEvents(events: any[]) {
+  return events
+    .map((ev: any) => {
+      const topics = (ev.topic ?? []).map((t: any) => {
+        try {
+          const v = scValToNative(t);
+          return v instanceof Uint8Array
+            ? Buffer.from(v).toString("hex").slice(0, 12) + "..."
+            : String(v);
+        } catch {
+          return "";
+        }
+      });
+      let payload: any = {};
+      try {
+        payload = serializeEventValue(scValToNative(ev.value));
+      } catch {}
+
+      return {
+        ledger: ev.ledger,
+        txHash: ev.txHash,
+        eventName: topics[0] || "contract_event",
+        topicDetail: topics.slice(1).join(" · "),
+        payload,
+        createdAt: ev.ledgerClosedAt || "",
+      };
+    })
+    .reverse();
+}
+
+async function fetchNativeContractEvents(startLedger: number) {
+  const filters: Array<rpc.Api.EventFilter> = [
+    { type: "contract", contractIds: [AEGIS_CONTRACT_ID] },
+    { type: "contract", contractIds: [AEGIS_CONTRACT_ID], topics: [["**"]] },
+  ];
+
+  for (const filter of filters) {
     try {
-      const startLedger = Math.max(1, latestLedger - span);
       const evRes = await server.getEvents({
         startLedger,
-        filters: [{ type: "contract", contractIds: [AEGIS_CONTRACT_ID] }],
-        limit: 40,
+        filters: [filter],
+        limit: 100,
       });
-
-      return (evRes.events ?? [])
-        .map((ev: any) => {
-          const topics = (ev.topic ?? []).map((t: any) => {
-            try {
-              const v = scValToNative(t);
-              return Buffer.isBuffer(v) || v instanceof Uint8Array
-                ? Buffer.from(v).toString("hex").slice(0, 12) + "..."
-                : String(v);
-            } catch {
-              return "";
-            }
-          });
-          let payload: any = {};
-          try {
-            const raw = scValToNative(ev.value);
-            payload = JSON.parse(
-              JSON.stringify(raw, (_, v) => {
-                if (typeof v === "bigint") return v.toString();
-                if (v?.type === "Buffer" && Array.isArray(v?.data)) {
-                  return Buffer.from(v.data).toString("hex").slice(0, 16) + "...";
-                }
-                return v;
-              })
-            );
-          } catch {}
-
-          return {
-            ledger: ev.ledger,
-            txHash: ev.txHash,
-            eventName: topics[0] || "contract_event",
-            topicDetail: topics.slice(1).join(" · "),
-            payload,
-            createdAt: ev.ledgerClosedAt || "",
-          };
-        })
-        .reverse();
-    } catch {
-      continue;
+      if ((evRes.events ?? []).length > 0) {
+        return mapNativeEvents(evRes.events);
+      }
+    } catch (err: any) {
+      console.error(
+        `[indexer] fetchNativeContractEvents failed (topics=${Boolean(filter.topics)}):`,
+        err?.message || err
+      );
     }
   }
   return [];
@@ -253,7 +272,7 @@ async function getOnChainOverview() {
     xlmAllowed,
     extraMerchantStates,
     extraTokenStates,
-    latest,
+    health,
   ] = await Promise.all([
     simulateRead(AEGIS_CONTRACT_ID, "get_overview"),
     simulateRead(AEGIS_CONTRACT_ID, "list_agents"),
@@ -285,12 +304,17 @@ async function getOnChainOverview() {
         }
       })
     ),
-    server.getLatestLedger(),
+    server.getHealth(),
   ]);
 
+  const startLedger = Math.min(
+    health.latestLedger,
+    Math.max(health.oldestLedger + 10, health.latestLedger - 10000)
+  );
+
   const [indexedTransfers, nativeEvents] = await Promise.all([
-    fetchIndexedTransfers(latest.sequence),
-    fetchNativeContractEvents(latest.sequence),
+    fetchIndexedTransfers(startLedger),
+    fetchNativeContractEvents(startLedger),
   ]);
 
   const agents = (rawAgents ?? []).map(formatAgent);
@@ -301,7 +325,7 @@ async function getOnChainOverview() {
     wasmHash: WASM_HASH,
     contractId: AEGIS_CONTRACT_ID,
     xlmSacId: XLM_SAC_ID,
-    latestLedger: latest.sequence,
+    latestLedger: health.latestLedger,
     balanceXlm: Number(rawBalance) / 1e7,
     paused: Boolean(overview.paused),
     agentCount: Number(overview.agent_count),
