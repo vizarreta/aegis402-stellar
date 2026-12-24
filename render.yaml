@@ -24,3 +24,5 @@ services:
         sync: false
       - key: TRADING_AGENT_SECRET
         sync: false
+      - key: ADMIN_TOKEN
+        sync: false

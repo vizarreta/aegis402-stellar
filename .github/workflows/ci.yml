@@ -1,0 +1,44 @@
+name: Aegis402 CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  rust-contract:
+    name: Rust Soroban Tests & WASM Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32v1-none
+      - name: Run 11 Soroban unit tests
+        run: cargo test --locked || cargo test
+      - name: Build Soroban WASM target
+        run: cargo build --release --target wasm32v1-none
+
+  typescript-check:
+    name: TypeScript Type-Check (CLI, MCP, x402 & Console)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install dependencies
+        run: npm run setup
+      - name: Type-check all TypeScript sources
+        run: |
+          npm --prefix agent-cli install --no-save typescript @types/node
+          npx --prefix agent-cli tsc --noEmit \
+            --target ES2022 --module NodeNext --moduleResolution NodeNext \
+            --esModuleInterop --skipLibCheck \
+            --typeRoots agent-cli/node_modules/@types \
+            agent-cli/src/aegis.ts \
+            agent-cli/src/x402-server.ts \
+            agent-cli/src/demo-x402.ts \
+            agent-cli/src/mcp-server.ts \
+            dashboard/server.ts

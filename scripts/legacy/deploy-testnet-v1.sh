@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
+# DEPRECATED: v1 single-agent deploy script. Use scripts/deploy-testnet-v2.sh for AegisAccount v2.
 set -euo pipefail
 
-# Helper: convierte una clave pública Stellar (G...) a 32 bytes hex (sin dependencias)
+# Helper: convierte una clave pÃºblica Stellar (G...) a 32 bytes hex (sin dependencias)
 g_to_hex() {
   node -e '
     const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -30,7 +31,7 @@ if [ ! -f "$WASM_PATH" ]; then
 fi
 
 echo "==> Desplegando AegisAccount en Testnet..."
-# Política inicial (7 decimales):
+# PolÃ­tica inicial (7 decimales):
 # - max_per_tx: 5 XLM (50_000_000)
 # - daily_limit: 12 XLM (120_000_000)
 # - max_tx_per_minute: 2 pagos/min
@@ -47,7 +48,7 @@ CONTRACT_ID=$(stellar contract deploy \
 
 XLM_SAC=$(stellar contract id asset --asset native --network testnet)
 
-echo "==> Fondeando la bóveda con 50 XLM (SAC nativo)..."
+echo "==> Fondeando la bÃ³veda con 50 XLM (SAC nativo)..."
 stellar contract invoke \
   --id "$XLM_SAC" \
   --source-account aegis-owner \
