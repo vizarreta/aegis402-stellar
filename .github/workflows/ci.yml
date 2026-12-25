@@ -17,8 +17,28 @@ jobs:
           targets: wasm32v1-none
       - name: Run 11 Soroban unit tests
         run: cargo test --locked || cargo test
-      - name: Build Soroban WASM target
-        run: cargo build --release --target wasm32v1-none
+      - name: Install prebuilt Stellar CLI (v30+)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          URL=$(gh release view --repo stellar/stellar-cli --json assets \
+            --jq '.assets[] | select(.name | test("x86_64-unknown-linux-gnu\\.tar\\.(gz|xz)$")) | .url' | head -n 1)
+          if [ -z "$URL" ]; then
+            echo "Could not resolve stellar-cli Linux release asset" >&2
+            exit 1
+          fi
+          mkdir -p /tmp/stellar-cli "$HOME/.local/bin"
+          curl -fsSL "$URL" -o /tmp/stellar-cli.archive
+          tar -xf /tmp/stellar-cli.archive -C /tmp/stellar-cli
+          STELLAR_BIN=$(find /tmp/stellar-cli -type f -name stellar | head -n 1)
+          chmod +x "$STELLAR_BIN"
+          mv "$STELLAR_BIN" "$HOME/.local/bin/stellar"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/stellar" --version
+      - name: Build Soroban WASM contract
+        run: |
+          stellar contract build
+          ls -lh target/wasm32v1-none/release/*.wasm
 
   typescript-check:
     name: TypeScript Type-Check (CLI, MCP, x402 & Console)
