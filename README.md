@@ -14,11 +14,23 @@
 
 ## 📸 Live Console Preview
 
-| Multi-Agent Fleet Overview | Prompt Injection Arena (7-Guardrail Matrix) |
-|---|---|
-| ![Fleet Overview](docs/screenshots/overview.png) | ![Attack Arena](docs/screenshots/attack-arena.png) |
+Try the [Attack Arena](https://aegis402-stellar.onrender.com/#arena) on Stellar Testnet. Select **Prompt Injection Attack** to preview a blocked payment without signing a transaction. The recipient is outside the merchant allowlist, even though the amount is within the agent's spending limit.
 
-![Dual Stellar RPC Event Indexer](docs/screenshots/rpc-indexer.png)
+![Attack Arena dry-run showing MerchantNotAllowed for the research agent](docs/screenshots/attack-arena.jpg)
+
+<details>
+<summary>Fleet overview and spending limits</summary>
+
+![Fleet overview with two active agents, settled volume and daily budgets](docs/screenshots/overview.jpg)
+
+</details>
+
+<details>
+<summary>RPC indexer and transfer ledger</summary>
+
+![Soroban contract events and XLM transfers on Stellar Testnet](docs/screenshots/rpc-indexer.jpg)
+
+</details>
 
 ---
 
