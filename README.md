@@ -1,26 +1,45 @@
 # 🛡️ Aegis402 v2 — Multi-Agent On-Chain Treasury Firewall, MCP Server & Dual RPC Indexer on Stellar
 
+[![Aegis402 CI](https://github.com/vizarreta/aegis402-stellar/actions/workflows/ci.yml/badge.svg)](https://github.com/vizarreta/aegis402-stellar/actions/workflows/ci.yml)
+![Stellar Testnet](https://img.shields.io/badge/Stellar-Soroban%20v30%20Testnet-0ea5e9)
+![License: MIT](https://img.shields.io/badge/License-MIT-10b981)
+
 > **Built for Stellar Hacks: Full Orbit (Dec 2026)**  
-> Protocol-level spending controls for autonomous AI agents paying over **HTTP 402 (x402 / MPP)** using a native Soroban Smart Account (`CustomAccountInterface::__check_auth`), an **MCP v2 Server (6 tools)**, and a **Live Institutional Security Console**.
+> Protocol-level spending controls for autonomous AI agents paying over **HTTP 402 (x402 / MPP)** using a native Soroban Smart Account (`CustomAccountInterface::__check_auth`), an **MCP v2 Server (6 tools)**, an **On-Chain x402 Anti-Replay Verifier**, and a **Live Institutional Security Console**.
 
 🌐 **Live Security Console & Attack Arena:** [`https://aegis402-stellar.onrender.com`](https://aegis402-stellar.onrender.com)  
 🩺 **Health Check Endpoint:** [`https://aegis402-stellar.onrender.com/health`](https://aegis402-stellar.onrender.com/health)
 
 ---
 
+## 📸 Live Console Preview
+
+| Multi-Agent Fleet Overview | Prompt Injection Arena (7-Guardrail Matrix) |
+|---|---|
+| ![Fleet Overview](docs/screenshots/overview.png) | ![Attack Arena](docs/screenshots/attack-arena.png) |
+
+![Dual Stellar RPC Event Indexer](docs/screenshots/rpc-indexer.png)
+
+---
+
 ## 🔗 Verified On-Chain Proof (Stellar Testnet — v2 Multi-Agent)
 
-| Artifact | Address / Hash |
+| Artifact / Scenario | Address / Transaction Hash |
 |---|---|
 | **AegisAccount v2 Contract** | [`CBYTZZXSBVH2P7YBLU6U4MJQGHTAQ2Z35QNO7YLSMTXLEL2LJC4BT32L`](https://lab.stellar.org/r/testnet/contract/CBYTZZXSBVH2P7YBLU6U4MJQGHTAQ2Z35QNO7YLSMTXLEL2LJC4BT32L) |
 | **XLM Native SAC Asset** | `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC` |
 | **Optimized WASM Hash (`18,251 B`)** | `efcf12fdbdfdd1a926c8a0fad87fdcb6ba4a5e6922238ee74e178ab6d1ec3fa9` |
 | **v2 Deploy Transaction** | [`eb6bdaef4648...8cd47c8`](https://stellar.expert/explorer/testnet/tx/eb6bdaef4648f26069d69d5da5a12fda624e61898df50fcbae3f473be8cd47c8) |
-| **Initial Vault Funding (50 XLM)** | [`bf88b22a1d82...4dbe25e`](https://stellar.expert/explorer/testnet/tx/bf88b22a1d8280182b1718a021076d9e524a342819d509b8745476fc74dbe25e) |
 | **Owner Allowlist Approval (`Role::Owner`)** | [`ac7e2d10466f...894373c`](https://stellar.expert/explorer/testnet/tx/ac7e2d10466fbe266a8d1ceabac41435c0a68a80fb9dca01dbe0c52b8894373c) |
 | **2nd Agent Registration (`trading`, 10 XLM/tx)** | [`dc32e215dc6f...13294ea`](https://stellar.expert/explorer/testnet/tx/dc32e215dc6f4e5981406b0f60e91e7ab7a7ff28b8c9353f7d07d5f1313294ea) |
-| **Vault Treasury Top-Up #1 (+500 XLM)** | [`80ba41b2d23f...358613e`](https://stellar.expert/explorer/testnet/tx/80ba41b2d23f54242fbc68bde230eaaf0f64a2cd7dca779c426f7d73a358613e) |
-| **Vault Treasury Top-Up #2 (+500 XLM)** | [`b7295d8853cf...1f723ee`](https://stellar.expert/explorer/testnet/tx/b7295d8853cff072f22ee4e9fe8427136f36131ec4b5da7758245ad1c1f723ee) |
+| **Treasury Top-Up (+500 XLM)** | [`b7295d8853cf...1f723ee`](https://stellar.expert/explorer/testnet/tx/b7295d8853cff072f22ee4e9fe8427136f36131ec4b5da7758245ad1c1f723ee) |
+| **Valid x402 Payment (`research`, 2 XLM + Anti-Replay)** | [`d5edf645f5f8...2b40f75`](https://stellar.expert/explorer/testnet/tx/d5edf645f5f84b1572c37cca0f9c319575acbb73ae1075ed6a66a42182b40f75) |
+| **Role Isolation (`trading`, 8 XLM > `research` cap)** | [`18a777c8cba8...7b28ccb9`](https://stellar.expert/explorer/testnet/tx/18a777c8cba885b2f70ea5a3c8f1b6e85f1def69e7bda3f22c56e3577b28ccb9) |
+| **Individual Revocation (`research` revoked)** | [`8e8ee88daef9...77ca8a2f`](https://stellar.expert/explorer/testnet/tx/8e8ee88daef9cbc2c7c76f69d93fcd5955516488110332d52d60ecc777ca8a2f) |
+| **Fleet Resilience (`trading` settles 1 XLM while `research` revoked)** | [`d75525c69e5b...75c9c044`](https://stellar.expert/explorer/testnet/tx/d75525c69e5b94602d17804c07fcdab790a5106b064033161e93e98d75c9c044) |
+| **Agent Reactivation (`research` restored)** | [`d0a1f139cf36...4fa43e4c`](https://stellar.expert/explorer/testnet/tx/d0a1f139cf36f2b917f76cdcdc113313a132c500215e6ab0a959302b4fa43e4c) |
+| **Global Kill-Switch ON (`Role::Owner`)** | [`fba4dcc09212...22f4d4f`](https://stellar.expert/explorer/testnet/tx/fba4dcc092127727bcd6d489eb9311e2a37a679de72fd4bae26fb111f22f4d4f) |
+| **Vault Resumed (`Role::Owner`)** | [`b53f9f648467...385bdfa0`](https://stellar.expert/explorer/testnet/tx/b53f9f64846740982b9d065a222d152a4c91075d6c1c85917ab3b794385bdfa0) |
 
 ---
 
@@ -29,7 +48,7 @@
 Giving an autonomous AI agent a standard Stellar private key is a blank check:
 1. **Prompt Injection:** Malicious web pages or API responses can hijack an LLM into paying an attacker's address.
 2. **Runaway Retry Loops:** A faulty agent loop can drain a treasury in seconds across paid HTTP 402 endpoints.
-3. **Zero Fleet Governance:** Teams running multiple specialized agents (research, trading, ops) cannot isolate caps, expire session keys, or audit native on-chain spending events.
+3. **Zero Fleet Governance:** Teams running multiple specialized agents (`research`, `trading`, `ops`) cannot isolate caps, expire session keys, or audit native on-chain spending events.
 
 ---
 
@@ -47,14 +66,18 @@ Giving an autonomous AI agent a standard Stellar private key is a blank check:
 | **6** | **Per-Transaction Cap** | `ExceedsTxLimit (#5)` | Enforces role-specific single-payment caps (`5 XLM` vs `10 XLM`) |
 | **7** | **24h Budget & Rate Limit** | `ExceedsDailyLimit (#6)` / `RateLimitExceeded (#7)` | Rolling 24h budget + 60s window with overflow-safe arithmetic (`checked_add`) |
 
-Additionally, agents are strictly blocked from calling any non-`transfer` method or modifying vault policies (`ActionNotAllowed — #3`), and every state change emits native `#[contractevent]` logs (`PaymentApproved`, `AgentConfigured`, `VaultPauseToggled`, `AllowlistUpdated`) indexed live over Stellar RPC.
+### Additional Hardening
+* **Anti-Self-Modification (`ActionNotAllowed — #3`):** Agents can only invoke `transfer` on allowlisted tokens — never admin methods.
+* **On-Chain x402 Verifier with Anti-Replay:** `x402-server.ts` verifies real `transfer` events in `tx.ledger` (`asset`, `payTo`, `amount >= invoice`) and rejects reused `X-Payment-Tx` hashes with **HTTP 409 Conflict**.
+* **Instant Dry-Run (0 Gas) + Public Demo Protection:** Judges can run unlimited zero-gas guardrail evaluations (`POST /api/preflight`) or live Testnet transactions in *Attack Arena*, while Owner mutations on the public deployment are gated behind `ADMIN_TOKEN`.
+* **Dual RPC Event Indexer:** Indexes both native `#[contractevent]` emissions (`PaymentApproved`, `AgentConfigured`, `VaultPauseToggled`, `AllowlistUpdated`) and XLM SAC transfers over Stellar RPC.
 
 ---
 
 ## 🔍 Transparency Note (On-Chain vs. Demo Mock)
 
-* **100% On-Chain (Stellar Testnet):** `AegisAccount v2` Rust/Soroban contract, Ed25519 `__check_auth` validation, multi-agent fleet policies (`upsert_agent`, `set_agent_active`), merchant & token allowlists (`set_merchant`, `set_token_allowed`), Global Kill-Switch (`set_paused`), XLM SAC transfers, and Dual Stellar RPC `getEvents` indexing.
-* **Local Mock for x402 API Endpoints:** In `npm run demo` and the *Attack Arena*, the HTTP 402 endpoints (`/api/market-feed`, `/api/malicious-drop`, `/api/expensive-report`) simulate paid APIs while verifying real Stellar Testnet settlement hashes over RPC.
+* **100% On-Chain (Stellar Testnet):** `AegisAccount v2` Rust/Soroban contract, Ed25519 `__check_auth` validation, multi-agent fleet policies, merchant & token allowlists, Global Kill-Switch, XLM SAC transfers, and Dual Stellar RPC `getEvents` indexing.
+* **Local Mock for x402 API Endpoints:** In `npm run demo` and the *Attack Arena*, the paid HTTP 402 routes (`/api/market-feed`, `/api/malicious-drop`, `/api/expensive-report`, `/api/micro-ping`) simulate paid APIs while cryptographically verifying real Stellar Testnet settlement events over RPC.
 
 ---
 
@@ -62,10 +85,12 @@ Additionally, agents are strictly blocked from calling any non-`transfer` method
 
 ```text
 aegis402-stellar/
+├── .github/workflows/ci.yml   # GitHub Actions: 11 Rust tests, stellar contract build & tsc --noEmit
 ├── contracts/aegis-account/   # Soroban v2 Smart Account (__check_auth + 11 unit tests, zero unsafe)
-├── agent-cli/                 # Soroban Auth v2 signer, 6-scenario x402 demo, setup-v2 & MCP v2 server
-├── dashboard/                 # v4 Obsidian Command Console, 7-Guardrail Matrix & Dual RPC Indexer
-├── scripts/                   # Testnet deployment & funding scripts (v1 & v2)
+├── agent-cli/                 # Soroban Auth v2 signer, x402 anti-replay verifier, 6-scenario demo & MCP v2 server
+├── dashboard/                 # v4 Obsidian Command Console, 7-Guardrail Matrix, Dry-Run & Dual RPC Indexer
+├── docs/screenshots/          # Live production console screenshots
+├── scripts/                   # deploy-testnet-v2.sh (+ legacy/deploy-testnet-v1.sh)
 └── render.yaml                # One-click Render Blueprint deployment
 ```
 
@@ -97,7 +122,7 @@ cp .env.example .env
 # (or run ./scripts/deploy-testnet-v2.sh to deploy your own multi-agent vault)
 ```
 
-### 3. Run the 6-Scenario Live Multi-Agent Testnet Demo
+### 3. Run the 6-Scenario Live Multi-Agent Testnet Demo (+ HTTP 409 Anti-Replay)
 
 ```bash
 npm run demo
