@@ -1,0 +1,36 @@
+name: Aegis402 availability
+
+on:
+  schedule:
+    - cron: '4,14,24,34,44,54 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/availability.yml']
+
+permissions: {}
+
+jobs:
+  health:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check Render health and admin protection
+        shell: bash
+        run: |
+          url=https://aegis402-stellar.onrender.com/health
+          body=$(mktemp)
+          trap 'rm -f "$body"' EXIT
+          for attempt in 1 2; do
+            if status=$(curl --silent --show-error --connect-timeout 15 --max-time 90 \
+                --output "$body" --write-out '%{http_code}' "$url") &&
+                [[ "$status" == 200 ]] &&
+                jq -e '.ok == true and .adminProtected == true' "$body" >/dev/null; then
+              echo "Render is healthy and admin protection is enabled."
+              exit 0
+            fi
+            echo "::warning::Attempt $attempt failed (HTTP $status). Expected ok=true and adminProtected=true."
+            if [[ "$attempt" == 1 ]]; then sleep 15; fi
+          done
+          echo "::error::Check $url and the Render deployment."
+          exit 1
