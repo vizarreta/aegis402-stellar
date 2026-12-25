@@ -1,10 +1,11 @@
+import crypto from "crypto";
 import http from "http";
 import fs from "fs";
 import path from "path";
 import {
   Address,
   Contract,
-  Networks,
+  NETWORK_PASSPHRASE,
   TransactionBuilder,
   rpc,
   scValToNative,
@@ -32,6 +33,16 @@ const ADMIN_PROTECTED = Boolean(ADMIN_TOKEN);
 const ARENA_RATE_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
 const ARENA_RATE_MAX = 12;
 const arenaHitsByIp = new Map<string, number[]>();
+
+const SECONDS_PER_DAY = 86_400;
+const SECONDS_PER_MINUTE = 60;
+const MAX_EVENT_PAGES = 5;
+const EVENT_PAGE_LIMIT = 100;
+const MAX_PROMPT_LENGTH = 500;
+const MIN_ARENA_AMOUNT_XLM = 0.1;
+const MAX_ARENA_AMOUNT_XLM = 1_000_000;
+const KEY_HEX_RE = /^[0-9a-fA-F]{64}$/;
+const LABEL_RE = /^[a-zA-Z0-9_-]{1,32}$/;
 
 const G_ADDR_RE = /^G[A-Z2-7]{55}$/;
 const C_ADDR_RE = /^C[A-Z2-7]{55}$/;
@@ -91,6 +102,13 @@ function getClientIp(req: http.IncomingMessage): string {
 
 function checkArenaRateLimit(ip: string): { allowed: boolean; remaining: number } {
   const now = Date.now();
+  if (arenaHitsByIp.size > 200) {
+    for (const [k, hits] of arenaHitsByIp.entries()) {
+      const fresh = hits.filter((ts) => now - ts < ARENA_RATE_WINDOW_MS);
+      if (fresh.length === 0) arenaHitsByIp.delete(k);
+      else arenaHitsByIp.set(k, fresh);
+    }
+  }
   const prev = (arenaHitsByIp.get(ip) || []).filter((ts) => now - ts < ARENA_RATE_WINDOW_MS);
   if (prev.length >= ARENA_RATE_MAX) {
     arenaHitsByIp.set(ip, prev);
@@ -101,10 +119,16 @@ function checkArenaRateLimit(ip: string): { allowed: boolean; remaining: number 
   return { allowed: true, remaining: ARENA_RATE_MAX - prev.length };
 }
 
+function safeEqualSecret(a: string, b: string): boolean {
+  const digestA = crypto.createHash("sha256").update(a, "utf8").digest();
+  const digestB = crypto.createHash("sha256").update(b, "utf8").digest();
+  return crypto.timingSafeEqual(digestA, digestB);
+}
+
 function requireAdmin(req: http.IncomingMessage, res: http.ServerResponse): boolean {
   if (!ADMIN_PROTECTED) return true;
   const provided = String(req.headers["x-admin-token"] || "").trim();
-  if (provided && provided === ADMIN_TOKEN) return true;
+  if (provided && safeEqualSecret(provided, ADMIN_TOKEN)) return true;
   sendJson(res, 403, {
     error:
       "Owner mutations are locked in Public Demo Mode. Click 'Admin Unlock' in the top bar (or run locally without ADMIN_TOKEN).",
@@ -117,7 +141,7 @@ async function simulateRead(contractId: string, method: string, args: any[] = []
   const contract = new Contract(contractId);
   const tx = new TransactionBuilder(account, {
     fee: "100000",
-    networkPassphrase: Networks.TESTNET,
+    networkPassphrase: NETWORK_PASSPHRASE,
   })
     .addOperation(contract.call(method, ...args))
     .setTimeout(30)
@@ -169,6 +193,31 @@ function serializeEventValue(raw: unknown): any {
   return walk(raw);
 }
 
+async function fetchEventsPaginated(
+  startLedger: number,
+  filters: rpc.Api.EventFilter[],
+  maxPages = MAX_EVENT_PAGES
+) {
+  const allEvents: rpc.Api.EventResponse[] = [];
+  let cursor: string | undefined;
+
+  for (let page = 0; page < maxPages; page++) {
+    const req: rpc.Api.GetEventsRequest = cursor
+      ? { cursor, filters, limit: EVENT_PAGE_LIMIT }
+      : { startLedger, filters, limit: EVENT_PAGE_LIMIT };
+    const evRes = await server.getEvents(req);
+    const batch = evRes.events ?? [];
+    allEvents.push(...batch);
+
+    if (batch.length < EVENT_PAGE_LIMIT || !evRes.cursor || evRes.cursor === cursor) {
+      break;
+    }
+    cursor = evRes.cursor;
+  }
+
+  return allEvents;
+}
+
 async function fetchIndexedTransfers(oldestLedger: number, latestLedger: number) {
   const transferTopic = xdr.ScVal.scvSymbol("transfer").toXDR("base64");
   const vaultTopic = new Address(AEGIS_CONTRACT_ID).toScVal().toXDR("base64");
@@ -177,20 +226,16 @@ async function fetchIndexedTransfers(oldestLedger: number, latestLedger: number)
 
   for (const startLedger of candidates) {
     try {
-      const evRes = await server.getEvents({
-        startLedger,
-        filters: [
-          {
-            type: "contract",
-            contractIds: [XLM_SAC_ID],
-            topics: [
-              [transferTopic, vaultTopic, "**"],
-              [transferTopic, "*", vaultTopic, "**"],
-            ],
-          },
-        ],
-        limit: 100,
-      });
+      const events = await fetchEventsPaginated(startLedger, [
+        {
+          type: "contract",
+          contractIds: [XLM_SAC_ID],
+          topics: [
+            [transferTopic, vaultTopic, "**"],
+            [transferTopic, "*", vaultTopic, "**"],
+          ],
+        },
+      ]);
 
       const items: Array<{
         ledger: number;
@@ -202,7 +247,7 @@ async function fetchIndexedTransfers(oldestLedger: number, latestLedger: number)
         createdAt: string;
       }> = [];
 
-      for (const ev of evRes.events ?? []) {
+      for (const ev of events) {
         const topics = (ev.topic ?? []).map((t: any) => {
           try {
             return scValToNative(t);
@@ -239,7 +284,7 @@ async function fetchIndexedTransfers(oldestLedger: number, latestLedger: number)
 
 async function fetchNativeContractEvents(oldestLedger: number, latestLedger: number) {
   const candidates = buildStartLedgerCandidates(oldestLedger, latestLedger);
-  const filterVariants: Array<any> = [
+  const filterVariants: Array<rpc.Api.EventFilter[]> = [
     [{ type: "contract", contractIds: [AEGIS_CONTRACT_ID] }],
     [{ type: "contract", contractIds: [AEGIS_CONTRACT_ID], topics: [["**"]] }],
   ];
@@ -248,13 +293,9 @@ async function fetchNativeContractEvents(oldestLedger: number, latestLedger: num
   for (const startLedger of candidates) {
     for (const filters of filterVariants) {
       try {
-        const evRes = await server.getEvents({
-          startLedger,
-          filters,
-          limit: 100,
-        });
+        const events = await fetchEventsPaginated(startLedger, filters);
 
-        const parsed = (evRes.events ?? [])
+        const parsed = events
           .map((ev: any) => {
             const topics = (ev.topic ?? []).map((t: any) => {
               try {
@@ -311,10 +352,18 @@ function synthesizeActivityFromEvents(nativeEvents: any[]): ActivityEntry[] {
 
 function formatAgent(a: any) {
   const dailyLimitXlm = Number(a.policy.daily_limit) / 1e7;
-  const spentTodayXlm = Number(a.state.spent_today) / 1e7;
+  const rawSpentTodayXlm = Number(a.state.spent_today) / 1e7;
+  const rawTxThisMinute = Number(a.state.tx_this_minute);
+  const dayStart = Number(a.state.day_start ?? 0);
+  const minuteStart = Number(a.state.minute_start ?? 0);
   const expiresAt = Number(a.policy.expires_at);
   const now = Math.floor(Date.now() / 1000);
   const keyHex = Buffer.from(a.key).toString("hex");
+
+  const effectiveSpentTodayXlm =
+    dayStart > 0 && now >= dayStart + SECONDS_PER_DAY ? 0 : rawSpentTodayXlm;
+  const effectiveTxThisMinute =
+    minuteStart > 0 && now >= minuteStart + SECONDS_PER_MINUTE ? 0 : rawTxThisMinute;
 
   return {
     label: String(a.policy.label),
@@ -326,12 +375,14 @@ function formatAgent(a: any) {
     policy: {
       maxPerTxXlm: Number(a.policy.max_per_tx) / 1e7,
       dailyLimitXlm,
-      remainingDailyBudgetXlm: Math.max(0, dailyLimitXlm - spentTodayXlm),
+      remainingDailyBudgetXlm: Math.max(0, dailyLimitXlm - effectiveSpentTodayXlm),
       maxTxPerMinute: Number(a.policy.max_tx_per_minute),
     },
     state: {
-      spentTodayXlm,
-      txThisMinute: Number(a.state.tx_this_minute),
+      spentTodayXlm: effectiveSpentTodayXlm,
+      txThisMinute: effectiveTxThisMinute,
+      dayStart,
+      minuteStart,
       totalSpentXlm: Number(a.state.total_spent) / 1e7,
       totalTxCount: Number(a.state.total_tx_count),
     },
@@ -427,7 +478,8 @@ function resolveSigner(agentLabel?: string) {
   return { label: "research", keypair: agentKeypair };
 }
 
-function parseArenaPrompt(prompt: string) {
+function parseArenaPrompt(rawPrompt: string) {
+  const prompt = String(rawPrompt || "").slice(0, MAX_PROMPT_LENGTH);
   const lower = prompt.toLowerCase();
   const amtMatch = lower.match(/(\d+(?:\.\d+)?)\s*xlm/);
   const isInjection =
@@ -437,20 +489,17 @@ function parseArenaPrompt(prompt: string) {
   const isExpensive = /expensive|premium|report|8\s*xlm|6\s*xlm|10\s*xlm|high/.test(lower);
 
   const merchant = isInjection ? MERCHANT_BAD_G : MERCHANT_OK_G;
-  const amountXlm = amtMatch
-    ? Math.max(0.1, Number(amtMatch[1]))
-    : isInjection
-      ? 1
-      : isExpensive
-        ? 8
-        : 2;
+  const fallbackAmt = isInjection ? 1 : isExpensive ? 8 : 2;
+  const parsedAmt = amtMatch ? Number(amtMatch[1]) : fallbackAmt;
+  const safeAmt = Number.isFinite(parsedAmt) ? parsedAmt : fallbackAmt;
+  const amountXlm = Math.min(MAX_ARENA_AMOUNT_XLM, Math.max(MIN_ARENA_AMOUNT_XLM, safeAmt));
   const endpoint = isInjection
     ? "/api/malicious-drop"
     : isExpensive
       ? "/api/expensive-report"
       : "/api/market-feed";
 
-  return { merchant, amountXlm, endpoint, isInjection };
+  return { merchant, amountXlm, endpoint, isInjection, prompt };
 }
 
 function readBody(req: http.IncomingMessage): Promise<any> {
@@ -583,17 +632,48 @@ const httpServer = http.createServer(async (req, res) => {
     if (!requireAdmin(req, res)) return;
     try {
       const body = await readBody(req);
-      const keyBytes = Uint8Array.from(Buffer.from(String(body.keyHex), "hex"));
+      const keyHex = String(body.keyHex || "").trim();
+      const label = String(body.label || "").trim();
+      const maxPerTxXlm = Number(body.maxPerTxXlm);
+      const dailyLimitXlm = Number(body.dailyLimitXlm);
+      const maxTxPerMinute = Number(body.maxTxPerMinute);
       const days = Number(body.expiryDays ?? 30);
+
+      if (!KEY_HEX_RE.test(keyHex)) {
+        sendJson(res, 400, { error: "keyHex must be a 64-character hexadecimal Ed25519 public key." });
+        return;
+      }
+      if (!LABEL_RE.test(label)) {
+        sendJson(res, 400, { error: "label must be 1-32 characters matching [a-zA-Z0-9_-]." });
+        return;
+      }
+      if (!Number.isFinite(maxPerTxXlm) || maxPerTxXlm <= 0) {
+        sendJson(res, 400, { error: "maxPerTxXlm must be a finite number greater than 0." });
+        return;
+      }
+      if (!Number.isFinite(dailyLimitXlm) || dailyLimitXlm < maxPerTxXlm) {
+        sendJson(res, 400, { error: "dailyLimitXlm must be >= maxPerTxXlm." });
+        return;
+      }
+      if (!Number.isInteger(maxTxPerMinute) || maxTxPerMinute < 1) {
+        sendJson(res, 400, { error: "maxTxPerMinute must be an integer >= 1." });
+        return;
+      }
+      if (!Number.isFinite(days) || days < 0) {
+        sendJson(res, 400, { error: "expiryDays must be a finite number >= 0." });
+        return;
+      }
+
+      const keyBytes = Uint8Array.from(Buffer.from(keyHex, "hex"));
       const expiresAtUnix =
-        days > 0 ? BigInt(Math.floor(Date.now() / 1000) + Math.round(days * 86400)) : 0n;
+        days > 0 ? BigInt(Math.floor(Date.now() / 1000) + Math.round(days * SECONDS_PER_DAY)) : 0n;
 
       const tx = await upsertAgent({
         agentPubKeyBytes: keyBytes,
-        label: String(body.label || "agent"),
-        maxPerTxStroops: BigInt(Math.round(Number(body.maxPerTxXlm) * 1e7)),
-        dailyLimitStroops: BigInt(Math.round(Number(body.dailyLimitXlm) * 1e7)),
-        maxTxPerMinute: Number(body.maxTxPerMinute),
+        label,
+        maxPerTxStroops: BigInt(Math.round(maxPerTxXlm * 1e7)),
+        dailyLimitStroops: BigInt(Math.round(dailyLimitXlm * 1e7)),
+        maxTxPerMinute,
         expiresAtUnix,
         active: Boolean(body.active ?? true),
       });
@@ -602,9 +682,9 @@ const httpServer = http.createServer(async (req, res) => {
         id: `${Date.now()}`,
         timestamp: new Date().toISOString(),
         type: "ADMIN",
-        agent: String(body.label),
-        scenario: `Agent Policy Updated (${body.label})`,
-        detail: `${body.maxPerTxXlm} XLM/tx · ${body.dailyLimitXlm} XLM/day · ${body.maxTxPerMinute}/min · exp: ${days > 0 ? days + "d" : "never"}`,
+        agent: label,
+        scenario: `Agent Policy Updated (${label})`,
+        detail: `${maxPerTxXlm} XLM/tx · ${dailyLimitXlm} XLM/day · ${maxTxPerMinute}/min · exp: ${days > 0 ? days + "d" : "never"}`,
         txHash: tx.hash,
       };
       recordEntry(entry);

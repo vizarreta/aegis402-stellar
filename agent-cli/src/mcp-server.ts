@@ -2,7 +2,7 @@ import readline from "readline";
 import {
   Address,
   Contract,
-  Networks,
+  NETWORK_PASSPHRASE,
   TransactionBuilder,
   rpc,
   scValToNative,
@@ -15,12 +15,17 @@ import {
   tradingKeypair,
 } from "./aegis.js";
 
+const G_ADDR_RE = /^G[A-Z2-7]{55}$/;
+const C_ADDR_RE = /^C[A-Z2-7]{55}$/;
+const SECONDS_PER_DAY = 86_400;
+const SECONDS_PER_MINUTE = 60;
+
 async function readContract(contractId: string, method: string, args: any[] = []) {
   const account = await server.getAccount(ownerKeypair.publicKey());
   const contract = new Contract(contractId);
   const tx = new TransactionBuilder(account, {
     fee: "100000",
-    networkPassphrase: Networks.TESTNET,
+    networkPassphrase: NETWORK_PASSPHRASE,
   })
     .addOperation(contract.call(method, ...args))
     .setTimeout(30)
@@ -35,9 +40,17 @@ async function readContract(contractId: string, method: string, args: any[] = []
 
 function formatAgent(a: any) {
   const dailyLimitXlm = Number(a.policy.daily_limit) / 1e7;
-  const spentTodayXlm = Number(a.state.spent_today) / 1e7;
+  const rawSpentTodayXlm = Number(a.state.spent_today) / 1e7;
+  const rawTxThisMinute = Number(a.state.tx_this_minute);
+  const dayStart = Number(a.state.day_start ?? 0);
+  const minuteStart = Number(a.state.minute_start ?? 0);
   const expiresAt = Number(a.policy.expires_at);
   const now = Math.floor(Date.now() / 1000);
+
+  const effectiveSpentTodayXlm =
+    dayStart > 0 && now >= dayStart + SECONDS_PER_DAY ? 0 : rawSpentTodayXlm;
+  const effectiveTxThisMinute =
+    minuteStart > 0 && now >= minuteStart + SECONDS_PER_MINUTE ? 0 : rawTxThisMinute;
 
   return {
     label: String(a.policy.label),
@@ -49,16 +62,34 @@ function formatAgent(a: any) {
     policy: {
       maxPerTxXlm: Number(a.policy.max_per_tx) / 1e7,
       dailyLimitXlm,
-      remainingDailyBudgetXlm: Math.max(0, dailyLimitXlm - spentTodayXlm),
+      remainingDailyBudgetXlm: Math.max(0, dailyLimitXlm - effectiveSpentTodayXlm),
       maxTxPerMinute: Number(a.policy.max_tx_per_minute),
     },
     state: {
-      spentTodayXlm,
-      txThisMinute: Number(a.state.tx_this_minute),
+      spentTodayXlm: effectiveSpentTodayXlm,
+      txThisMinute: effectiveTxThisMinute,
+      dayStart,
+      minuteStart,
       totalSpentXlm: Number(a.state.total_spent) / 1e7,
       totalTxCount: Number(a.state.total_tx_count),
     },
   };
+}
+
+function resolveAgentSigner(agentLabel: string) {
+  const label = agentLabel.trim();
+  if (label === "research") return agentKeypair;
+  if (label === "trading") {
+    if (!tradingKeypair) {
+      throw new Error(
+        'TRADING_AGENT_SECRET is not configured in .env for agent "trading".'
+      );
+    }
+    return tradingKeypair;
+  }
+  throw new Error(
+    `No local signing secret configured in MCP server for agent "${label}". Supported local signers: "research", "trading".`
+  );
 }
 
 const TOOLS = [
@@ -101,11 +132,11 @@ const TOOLS = [
   {
     name: "preflight_payment_check",
     description:
-      "Dry-runs all Aegis402 firewall rules before signing: checks Kill-Switch, merchant allowlist, token allowlist, agent expiration, per-tx cap, and daily budget.",
+      "Dry-runs all Aegis402 firewall rules before signing: checks Kill-Switch, merchant allowlist, token allowlist, agent expiration, per-tx cap, daily budget, and rate limit (respecting rolling 24h/60s resets).",
     inputSchema: {
       type: "object",
       properties: {
-        agent: { type: "string", enum: ["research", "trading"], description: "Agent role to check" },
+        agent: { type: "string", description: "Registered agent label to check (e.g., research, trading)" },
         merchantAddress: { type: "string", description: "Recipient Stellar G... address" },
         amountXlm: { type: "number", description: "Payment amount in XLM" },
         tokenContractId: { type: "string", description: "Optional token C... contract ID (defaults to XLM SAC)" },
@@ -123,8 +154,7 @@ const TOOLS = [
         url: { type: "string", description: "Full URL of the x402 API endpoint" },
         agent: {
           type: "string",
-          enum: ["research", "trading"],
-          description: "Agent Session Key to sign with (default: research)",
+          description: "Registered Agent Session Key label to sign with (default: research)",
         },
       },
       required: ["url"],
@@ -160,7 +190,10 @@ async function handleToolCall(name: string, args: Record<string, any>) {
   }
 
   if (name === "check_merchant") {
-    const addr = String(args.merchantAddress || "");
+    const addr = String(args.merchantAddress || "").trim();
+    if (!G_ADDR_RE.test(addr)) {
+      throw new Error(`Invalid Stellar G... merchant address: "${addr}"`);
+    }
     const allowed = await readContract(AEGIS_CONTRACT_ID, "is_merchant_allowed", [
       new Address(addr).toScVal(),
     ]);
@@ -168,7 +201,10 @@ async function handleToolCall(name: string, args: Record<string, any>) {
   }
 
   if (name === "check_token") {
-    const token = String(args.tokenContractId || XLM_SAC_ID);
+    const token = String(args.tokenContractId || XLM_SAC_ID).trim();
+    if (!C_ADDR_RE.test(token)) {
+      throw new Error(`Invalid Soroban C... token contract ID: "${token}"`);
+    }
     const allowed = await readContract(AEGIS_CONTRACT_ID, "is_token_allowed", [
       new Address(token).toScVal(),
     ]);
@@ -176,10 +212,20 @@ async function handleToolCall(name: string, args: Record<string, any>) {
   }
 
   if (name === "preflight_payment_check") {
-    const label = String(args.agent || "research");
-    const merchant = String(args.merchantAddress || "");
-    const amountXlm = Number(args.amountXlm || 0);
-    const token = String(args.tokenContractId || XLM_SAC_ID);
+    const label = String(args.agent || "research").trim();
+    const merchant = String(args.merchantAddress || "").trim();
+    const amountXlm = Number(args.amountXlm ?? 0);
+    const token = String(args.tokenContractId || XLM_SAC_ID).trim();
+
+    if (!G_ADDR_RE.test(merchant)) {
+      throw new Error(`Invalid Stellar G... merchant address: "${merchant}"`);
+    }
+    if (!C_ADDR_RE.test(token)) {
+      throw new Error(`Invalid Soroban C... token contract ID: "${token}"`);
+    }
+    if (!Number.isFinite(amountXlm) || amountXlm <= 0) {
+      throw new Error(`amountXlm must be a positive finite number, got "${args.amountXlm}"`);
+    }
 
     const [overview, rawAgents, merchantAllowed, tokenAllowed] = await Promise.all([
       readContract(AEGIS_CONTRACT_ID, "get_overview"),
@@ -192,7 +238,7 @@ async function handleToolCall(name: string, args: Record<string, any>) {
     const agent = agents.find((a: any) => a.label === label);
     const blockers: string[] = [];
 
-    if (overview.paused) blockers.push("VaultPaused (#1): Kill-Switch is active");
+    if (overview.paused) blockers.push("VaultPaused (#1): Global Kill-Switch is active");
     if (!agent) blockers.push(`AgentNotFound (#10): No session key labeled "${label}"`);
     if (agent && !agent.active) blockers.push("AgentRevoked (#11): Agent is revoked");
     if (agent && agent.expired) blockers.push("SessionExpired (#12): Session key expired");
@@ -202,7 +248,10 @@ async function handleToolCall(name: string, args: Record<string, any>) {
       blockers.push(`ExceedsTxLimit (#5): ${amountXlm} XLM exceeds ${agent.policy.maxPerTxXlm} XLM cap`);
     }
     if (agent && amountXlm > agent.policy.remainingDailyBudgetXlm) {
-      blockers.push(`ExceedsDailyLimit (#6): Exceeds remaining ${agent.policy.remainingDailyBudgetXlm} XLM daily budget`);
+      blockers.push(`ExceedsDailyLimit (#6): Exceeds remaining ${agent.policy.remainingDailyBudgetXlm.toFixed(2)} XLM daily budget`);
+    }
+    if (agent && agent.state.txThisMinute + 1 > agent.policy.maxTxPerMinute) {
+      blockers.push(`RateLimitExceeded (#7): ${agent.state.txThisMinute}/${agent.policy.maxTxPerMinute} tx/min used`);
     }
 
     return {
@@ -216,9 +265,9 @@ async function handleToolCall(name: string, args: Record<string, any>) {
   }
 
   if (name === "pay_x402_endpoint") {
-    const url = String(args.url || "");
-    const agentName = String(args.agent || "research");
-    const signer = agentName === "trading" && tradingKeypair ? tradingKeypair : agentKeypair;
+    const url = String(args.url || "").trim();
+    const agentName = String(args.agent || "research").trim();
+    const signer = resolveAgentSigner(agentName);
 
     const res1 = await fetch(url);
     if (res1.status !== 402) {

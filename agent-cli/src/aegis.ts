@@ -11,11 +11,22 @@ import {
   xdr,
 } from "@stellar/stellar-sdk";
 import dotenv from "dotenv";
+import fs from "fs";
 import path from "path";
 
-dotenv.config({ path: path.resolve(process.cwd(), ".env") });
+const envCandidates = [
+  path.resolve(typeof __dirname !== "undefined" ? __dirname : process.cwd(), "../../.env"),
+  path.resolve(process.cwd(), ".env"),
+];
+const envPath = envCandidates.find((p) => fs.existsSync(p));
+if (envPath) {
+  dotenv.config({ path: envPath });
+} else {
+  dotenv.config();
+}
 
 export const RPC_URL = process.env.STELLAR_RPC_URL || "https://soroban-testnet.stellar.org";
+export const NETWORK_PASSPHRASE = process.env.STELLAR_NETWORK_PASSPHRASE || Networks.TESTNET;
 export const AEGIS_CONTRACT_ID = process.env.AEGIS_CONTRACT_ID!;
 export const XLM_SAC_ID = process.env.XLM_SAC_ID!;
 export const MERCHANT_OK_G = process.env.MERCHANT_OK_G!;
@@ -121,7 +132,7 @@ export async function invokeWithAegisAuth(params: {
 
   const tx1 = new TransactionBuilder(account, {
     fee: "100000",
-    networkPassphrase: Networks.TESTNET,
+    networkPassphrase: NETWORK_PASSPHRASE,
   })
     .addOperation(op)
     .setTimeout(60)
@@ -165,7 +176,7 @@ export async function invokeWithAegisAuth(params: {
           };
         },
         expirationLedger,
-        Networks.TESTNET
+        NETWORK_PASSPHRASE
       );
     })
   );
@@ -180,7 +191,7 @@ export async function invokeWithAegisAuth(params: {
   const account2 = await server.getAccount(feePayer.publicKey());
   const tx2 = new TransactionBuilder(account2, {
     fee: "100000",
-    networkPassphrase: Networks.TESTNET,
+    networkPassphrase: NETWORK_PASSPHRASE,
   })
     .addOperation(opWithAuth)
     .setTimeout(60)
@@ -199,14 +210,23 @@ export async function invokeWithAegisAuth(params: {
     throw new Error(`Error enviando tx: ${JSON.stringify(sendRes.errorResult)}`);
   }
 
+  const MAX_POLL_ATTEMPTS = 30;
+  const POLL_INTERVAL_MS = 2000;
   let txStatus = await server.getTransaction(sendRes.hash);
+  let attempts = 0;
   while (txStatus.status === rpc.Api.GetTransactionStatus.NOT_FOUND) {
-    await new Promise((r) => setTimeout(r, 1500));
+    attempts += 1;
+    if (attempts >= MAX_POLL_ATTEMPTS) {
+      throw new Error(
+        `Transaction confirmation timeout after ${MAX_POLL_ATTEMPTS * (POLL_INTERVAL_MS / 1000)}s: ${sendRes.hash}`
+      );
+    }
+    await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));
     txStatus = await server.getTransaction(sendRes.hash);
   }
 
   if (txStatus.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
-    throw new Error(`Transacción fallida (${txStatus.status}): ${sendRes.hash}`);
+    throw new Error(`Transaction failed (${txStatus.status}): ${sendRes.hash}`);
   }
 
   return {

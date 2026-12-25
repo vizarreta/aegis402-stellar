@@ -78,6 +78,7 @@ Giving an autonomous AI agent a standard Stellar private key is a blank check:
 
 * **100% On-Chain (Stellar Testnet):** `AegisAccount v2` Rust/Soroban contract, Ed25519 `__check_auth` validation, multi-agent fleet policies, merchant & token allowlists, Global Kill-Switch, XLM SAC transfers, and Dual Stellar RPC `getEvents` indexing.
 * **Local Mock for x402 API Endpoints:** In `npm run demo` and the *Attack Arena*, the paid HTTP 402 routes (`/api/market-feed`, `/api/malicious-drop`, `/api/expensive-report`, `/api/micro-ping`) simulate paid APIs while cryptographically verifying real Stellar Testnet settlement events over RPC.
+* **Deterministic Prompt Parser in Attack Arena:** *Attack Arena* translates free-text prompts into HTTP 402 invoices using a deterministic rule-based parser (not an external LLM API), ensuring reproducible security testing for judges with zero third-party API key dependencies. Real LLMs connect directly via the **MCP v2 Server** (`npm run mcp`).
 
 ---
 

@@ -1,11 +1,13 @@
 import http from "http";
 import {
+  Address,
   MERCHANT_BAD_G,
   MERCHANT_OK_G,
   XLM_SAC_ID,
   rpc,
   scValToNative,
   server,
+  xdr,
 } from "./aegis.js";
 
 export interface X402RouteConfig {
@@ -49,6 +51,70 @@ export const X402_ROUTES: Record<string, X402RouteConfig> = {
 
 export const consumedTxHashes = new Set<string>();
 
+function extractPaidAmount(
+  topicsRaw: any[],
+  valueRaw: any,
+  payTo: string,
+  required: bigint
+): bigint | null {
+  const topics = (topicsRaw ?? []).map((t: any) => {
+    try {
+      return scValToNative(t);
+    } catch {
+      return "";
+    }
+  });
+
+  if (String(topics[0]) !== "transfer") return null;
+  if (String(topics[2] || "") !== payTo) return null;
+
+  try {
+    const rawVal = scValToNative(valueRaw);
+    const amount = BigInt(
+      typeof rawVal === "object" && rawVal !== null && "amount" in rawVal
+        ? (rawVal as any).amount
+        : rawVal
+    );
+    return amount >= required ? amount : null;
+  } catch {
+    return null;
+  }
+}
+
+function verifyFromTransactionEvents(
+  tx: rpc.Api.GetSuccessfulTransactionResponse,
+  route: X402RouteConfig,
+  required: bigint
+): bigint | null {
+  const groups = tx.events?.contractEventsXdr ?? [];
+  for (const group of groups) {
+    for (const ev of group ?? []) {
+      try {
+        const anyEv = ev as any;
+        const contractIdRaw = typeof anyEv.contractId === "function" ? anyEv.contractId() : anyEv.contractId;
+        if (!contractIdRaw) continue;
+        const evContractId =
+          typeof contractIdRaw === "string"
+            ? contractIdRaw
+            : Address.contract(Buffer.from(contractIdRaw)).toString();
+        if (evContractId !== route.asset) continue;
+
+        const body = typeof anyEv.body === "function" ? anyEv.body() : anyEv.body;
+        const v0 = typeof body?.v0 === "function" ? body.v0() : body?.value;
+        if (!v0) continue;
+
+        const topics = typeof v0.topics === "function" ? v0.topics() : v0.topics;
+        const data = typeof v0.data === "function" ? v0.data() : v0.data;
+        const paid = extractPaidAmount(topics, data, route.payTo, required);
+        if (paid !== null) return paid;
+      } catch {
+        continue;
+      }
+    }
+  }
+  return null;
+}
+
 async function verifyPaymentOnChain(
   txHash: string,
   route: X402RouteConfig
@@ -63,40 +129,35 @@ async function verifyPaymentOnChain(
     return { ok: false, reason: "Transaction ledger sequence unavailable" };
   }
 
+  const required = BigInt(route.amountStroops);
+
+  // Fast path: inspect parsed contract events attached to the transaction response directly
+  const inlinePaid = verifyFromTransactionEvents(tx, route, required);
+  if (inlinePaid !== null) {
+    return { ok: true, ledger, paidStroops: inlinePaid };
+  }
+
+  // Fallback: bounded single-ledger getEvents query (endLedger is exclusive) with recipient topic filter
+  const transferTopic = xdr.ScVal.scvSymbol("transfer").toXDR("base64");
+  const payToTopic = new Address(route.payTo).toScVal().toXDR("base64");
   const evRes = await server.getEvents({
     startLedger: ledger,
-    filters: [{ type: "contract", contractIds: [route.asset] }],
+    endLedger: ledger + 1,
+    filters: [
+      {
+        type: "contract",
+        contractIds: [route.asset],
+        topics: [[transferTopic, "*", payToTopic, "**"]],
+      },
+    ],
     limit: 100,
   });
 
-  const required = BigInt(route.amountStroops);
   for (const ev of evRes.events ?? []) {
     if (ev.txHash !== txHash) continue;
-
-    const topics = (ev.topic ?? []).map((t: any) => {
-      try {
-        return scValToNative(t);
-      } catch {
-        return "";
-      }
-    });
-
-    if (String(topics[0]) !== "transfer") continue;
-    const to = String(topics[2] || "");
-    if (to !== route.payTo) continue;
-
-    try {
-      const rawVal = scValToNative(ev.value);
-      const amount = BigInt(
-        typeof rawVal === "object" && rawVal !== null && "amount" in rawVal
-          ? (rawVal as any).amount
-          : rawVal
-      );
-      if (amount >= required) {
-        return { ok: true, ledger, paidStroops: amount };
-      }
-    } catch {
-      continue;
+    const paid = extractPaidAmount(ev.topic ?? [], ev.value, route.payTo, required);
+    if (paid !== null) {
+      return { ok: true, ledger, paidStroops: paid };
     }
   }
 
