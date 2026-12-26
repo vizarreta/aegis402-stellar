@@ -5,16 +5,33 @@
 ![License: MIT](https://img.shields.io/badge/License-MIT-10b981)
 
 > **Built for Stellar Hacks: Full Orbit (Dec 2026)**  
-> Protocol-level spending controls for autonomous AI agents paying over **HTTP 402 (x402 / MPP)** using a native Soroban Smart Account (`CustomAccountInterface::__check_auth`), an **MCP v2 Server (6 tools)**, an **On-Chain x402 Anti-Replay Verifier**, and a **Live Institutional Security Console**.
+> Aegis402 lets teams share a Stellar treasury across AI agents while giving each agent its own spending limits. A Soroban smart account checks payments before funds move. Developers can connect agents through six MCP tools and inspect transactions in the web console.
 
 🌐 **Live Security Console & Attack Arena:** [`https://aegis402-stellar.onrender.com`](https://aegis402-stellar.onrender.com)  
 🩺 **Health Check Endpoint:** [`https://aegis402-stellar.onrender.com/health`](https://aegis402-stellar.onrender.com/health)
 
 ---
 
+## Judge's guide
+
+**Can two agents buy the same report from one treasury under different rules?** Try the [Attack Arena](https://aegis402-stellar.onrender.com/#arena) on Stellar Testnet. No wallet, API key or installation is needed for these checks.
+
+1. Wait for the console to sync. If the free instance is waking up, allow about a minute. Check [service health](https://aegis402-stellar.onrender.com/health) for `ok: true` and `adminProtected: true`.
+2. Select each preset below. Selection starts a **Dry-Run (0 Gas)**. Leave **Sign & Execute On-Chain** untouched to avoid spending shared Testnet funds.
+3. Compare the preview with the [recorded transactions](#stellar-proof). In the [RPC Indexer](https://aegis402-stellar.onrender.com/#indexer), inspect recent contract events alongside XLM transfers. Older transactions may fall outside the indexer's recent ledger window.
+
+| Arena preset | Expected preview | What it demonstrates |
+|---|---|---|
+| Benign x402 Call | Allow 2 XLM | Research can pay an approved merchant. |
+| Prompt Injection Attack | Block 1 XLM with `MerchantNotAllowed` (#4) | A small amount still requires an approved recipient. |
+| Over-Cap Attempt | Block 8 XLM with `ExceedsTxLimit` (#5) | Research has a 5 XLM per-payment cap. |
+| Role Isolation | Allow 8 XLM | Trading has a 10 XLM cap for the same report. |
+
+These examples assume active sessions, available budgets and no rate limit or global pause. Check the [fleet overview](https://aegis402-stellar.onrender.com/#overview) if a shared limit has been reached. For a repeatable payment and replay test, [run your own vault](#how-to-run).
+
 ## 📸 Live Console Preview
 
-Try the [Attack Arena](https://aegis402-stellar.onrender.com/#arena) on Stellar Testnet. Select **Prompt Injection Attack** to preview a blocked payment without signing a transaction. The recipient is outside the merchant allowlist, even though the amount is within the agent's spending limit.
+The research agent's requested payment is within its budget, but the destination fails the merchant check.
 
 ![Attack Arena dry-run showing MerchantNotAllowed for the research agent](docs/screenshots/attack-arena.jpg)
 
@@ -34,6 +51,7 @@ Try the [Attack Arena](https://aegis402-stellar.onrender.com/#arena) on Stellar 
 
 ---
 
+<a id="stellar-proof"></a>
 ## 🔗 Verified On-Chain Proof (Stellar Testnet — v2 Multi-Agent)
 
 | Artifact / Scenario | Address / Transaction Hash |
@@ -54,6 +72,22 @@ Try the [Attack Arena](https://aegis402-stellar.onrender.com/#arena) on Stellar 
 | **Vault Resumed (`Role::Owner`)** | [`b53f9f648467...385bdfa0`](https://stellar.expert/explorer/testnet/tx/b53f9f64846740982b9d065a222d152a4c91075d6c1c85917ab3b794385bdfa0) |
 
 ---
+
+## Who it is for
+
+The first intended users are engineering teams whose agents buy API access on a shared budget. For example, a research agent buys market data while a trading agent buys more expensive reports. The treasury operator needs to stop one compromised agent while the other keeps working.
+
+| User | Task | How Aegis402 helps |
+|---|---|---|
+| Agent developer | Add paid API calls to an MCP client | Preview a payment, then request settlement using the selected agent's session key. |
+| Treasury operator | Delegate spending without distributing the owner key | Set caps, approve merchants and revoke one session at a time. |
+| API provider | Decide when to release a paid response | Use the sample verifier to check the Stellar transfer event and reject a reused receipt. |
+
+## Proposed business model
+
+The contract, CLI and console are available under the MIT license. A future hosted service could charge teams a monthly fee per active treasury, with higher tiers for longer audit history, alerts and team permissions. Larger deployments could pay for integration support.
+
+This is a proposal. The demo has no billing system or paid plans. A first pilot would measure time to integrate a paid endpoint, successful purchases and how often legitimate payments are blocked.
 
 ## 🎯 Why Aegis402 Exists
 
@@ -81,16 +115,19 @@ Giving an autonomous AI agent a standard Stellar private key is a blank check:
 ### Additional Hardening
 * **Anti-Self-Modification (`ActionNotAllowed — #3`):** Agents can only invoke `transfer` on allowlisted tokens — never admin methods.
 * **On-Chain x402 Verifier with Anti-Replay:** `x402-server.ts` verifies real `transfer` events in `tx.ledger` (`asset`, `payTo`, `amount >= invoice`) and rejects reused `X-Payment-Tx` hashes with **HTTP 409 Conflict**.
-* **Instant Dry-Run (0 Gas) + Public Demo Protection:** Judges can run unlimited zero-gas guardrail evaluations (`POST /api/preflight`) or live Testnet transactions in *Attack Arena*, while Owner mutations on the public deployment are gated behind `ADMIN_TOKEN`.
+* **Dry-Run and public demo protection:** `POST /api/preflight` previews a payment. Owner operations on the hosted console require `ADMIN_TOKEN`. Visitors can still submit agent payments on Testnet within the vault's policies.
 * **Dual RPC Event Indexer:** Indexes both native `#[contractevent]` emissions (`PaymentApproved`, `AgentConfigured`, `VaultPauseToggled`, `AllowlistUpdated`) and XLM SAC transfers over Stellar RPC.
 
 ---
 
-## 🔍 Transparency Note (On-Chain vs. Demo Mock)
+## Demo scope and limitations
 
-* **100% On-Chain (Stellar Testnet):** `AegisAccount v2` Rust/Soroban contract, Ed25519 `__check_auth` validation, multi-agent fleet policies, merchant & token allowlists, Global Kill-Switch, XLM SAC transfers, and Dual Stellar RPC `getEvents` indexing.
-* **Local Mock for x402 API Endpoints:** In `npm run demo` and the *Attack Arena*, the paid HTTP 402 routes (`/api/market-feed`, `/api/malicious-drop`, `/api/expensive-report`, `/api/micro-ping`) simulate paid APIs while cryptographically verifying real Stellar Testnet settlement events over RPC.
-* **Deterministic Prompt Parser in Attack Arena:** *Attack Arena* translates free-text prompts into HTTP 402 invoices using a deterministic rule-based parser (not an external LLM API), ensuring reproducible security testing for judges with zero third-party API key dependencies. Real LLMs connect directly via the **MCP v2 Server** (`npm run mcp`).
+| Component | What runs today | Limit to keep in mind |
+|---|---|---|
+| Soroban account | The deployed contract enforces session policies and authorizes XLM transfers on Stellar Testnet. | The linked transactions use test assets. The demo makes no claim of mainnet readiness. |
+| [Attack Arena](dashboard/server.ts) | A deterministic parser maps prompts to example invoices. Signing submits an agent payment to Testnet. | The screen simulates the invoice step without calling an LLM or contacting a merchant. A preview cannot guarantee settlement if state changes. |
+| [Local x402 merchant](agent-cli/src/x402-server.ts) | The CLI requests a resource, receives HTTP 402, pays and presents a transaction hash. The merchant checks transfer events over RPC. | Market prices and reports are fixed examples. The merchant tracks consumed hashes in process memory. Restarting the verifier clears that history, and separate instances do not share it. |
+| [MCP server](agent-cli/src/mcp-server.ts) | An MCP client can invoke six tools over standard input and output. | The server runs locally and needs the configured Testnet identities. The hosted dashboard does not provide a remote MCP endpoint. |
 
 ---
 
@@ -117,44 +154,129 @@ aegis402-stellar/
 
 ---
 
-## 🚀 Quickstart (Verify in 2 Minutes)
+## How to run
 
-### 1. Run Smart Contract Unit Tests (11 Security Scenarios) & Build WASM
+For a browser-only review, use the [hosted Arena](https://aegis402-stellar.onrender.com/#arena). For the full HTTP 402 exchange, follow the steps below from a fresh clone. Use **Stellar Testnet only**. The demo spends test XLM, revokes and restores an agent, and temporarily pauses the vault.
 
-```bash
-cargo test
-stellar contract build
-```
+### 1. Install and build
 
-### 2. Install Dependencies & Configure Environment
+Use Bash on Linux, macOS or WSL. Install Git, [Node.js 24 with npm](https://nodejs.org/), [Rust with rustup](https://rustup.rs/) and the [Stellar CLI](https://developers.stellar.org/docs/tools/cli). Run all commands from the repository root after cloning.
 
 ```bash
+git clone https://github.com/vizarreta/aegis402-stellar.git
+cd aegis402-stellar
+rustup target add wasm32v1-none
 npm run setup
-cp .env.example .env
-# Populate OWNER_SECRET, AGENT_SECRET, and TRADING_AGENT_SECRET
-# (or run ./scripts/deploy-testnet-v2.sh to deploy your own multi-agent vault)
+cargo test --locked
+stellar contract build
+test -s target/wasm32v1-none/release/aegis_account.wasm
 ```
 
-### 3. Run the 6-Scenario Live Multi-Agent Testnet Demo (+ HTTP 409 Anti-Replay)
+The Rust suite covers 11 scenarios. Stop here if you only want to test the contract locally. The remaining steps require network access to Stellar Testnet and Friendbot.
+
+### 2. Create dedicated Testnet identities
+
+The deployment script looks up these five names. Use a fresh CLI environment if any names already exist. Never overwrite keys you use elsewhere. Fund the owner and **both agents** so each can pay transaction fees. The approved merchant also needs an account to receive XLM. The blocked merchant only needs an address.
+
+```bash
+(
+  set -e
+  for name in aegis-owner aegis-agent aegis-trading merchant-ok merchant-bad; do
+    stellar keys generate "$name"
+  done
+  for name in aegis-owner aegis-agent aegis-trading merchant-ok; do
+    stellar keys fund "$name" --network testnet
+  done
+)
+```
+
+If funding fails, retry the failed funding command and fund any remaining accounts before continuing. Keep these identities private.
+
+### 3. Deploy and configure your own vault
+
+Run the [deployment script](scripts/deploy-testnet-v2.sh) through Bash. It creates a vault with the research agent, sets a 30-day session and deposits 50 Testnet XLM. Keep the printed identifiers for the next step.
+
+```bash
+bash scripts/deploy-testnet-v2.sh
+```
+
+Create a private `.env` in a fresh clone. If you already have a configured `.env`, stop and use a separate clone. The example points to the public demo. Replace the four public identifiers with the values printed by **your deployment** before running any transactions. Keep the two Testnet network settings from the example.
+
+```bash
+(umask 077 && cp -n .env.example .env)
+```
+
+| Variable | Value for your deployment |
+|---|---|
+| `STELLAR_RPC_URL` | `https://soroban-testnet.stellar.org` |
+| `STELLAR_NETWORK_PASSPHRASE` | `"Test SDF Network ; September 2015"` |
+| `AEGIS_CONTRACT_ID`, `XLM_SAC_ID` | The new vault ID and native XLM contract ID from the script |
+| `MERCHANT_OK_G`, `MERCHANT_BAD_G` | The two merchant addresses from the script |
+| `OWNER_SECRET`, `AGENT_SECRET`, `TRADING_AGENT_SECRET` | Secret keys for `aegis-owner`, `aegis-agent` and `aegis-trading`, respectively |
+| `ADMIN_TOKEN` | Optional for a private local console. Set a strong random value before exposing the dashboard to a network. Without it, owner controls are open. |
+
+To populate the three secret fields without printing keys to the terminal, run this once after editing the public values. The command replaces only the three matching lines in the new file.
+
+```bash
+node <<'NODE'
+const fs = require('node:fs')
+const { execFileSync } = require('node:child_process')
+const names = {
+  OWNER_SECRET: 'aegis-owner',
+  AGENT_SECRET: 'aegis-agent',
+  TRADING_AGENT_SECRET: 'aegis-trading'
+}
+let env = fs.readFileSync('.env', 'utf8')
+const example = fs.readFileSync('.env.example', 'utf8')
+const vault = env.match(/^AEGIS_CONTRACT_ID=(C[A-Z2-7]{55})$/m)?.[1]
+if (!vault || example.includes(vault)) throw Error('Set your own Testnet vault ID first')
+for (const [key, name] of Object.entries(names)) {
+  const placeholder = example.match(new RegExp('^' + key + '=.*$', 'm'))?.[0]
+  if (!placeholder || !env.includes(placeholder)) throw Error('Expected a fresh placeholder for ' + key)
+  const secret = execFileSync('stellar', ['keys', 'secret', name], { encoding: 'utf8' }).trim()
+  if (!/^S[A-Z2-7]{55}$/.test(secret)) throw Error('Invalid Testnet key for ' + name)
+  env = env.replace(placeholder, key + '=' + secret)
+}
+fs.writeFileSync('.env', env)
+NODE
+```
+
+Never commit `.env`, share terminal output containing keys or use mainnet credentials. Use a shell without previously exported vault settings, since environment variables can take precedence over the file.
+
+### 4. Authorize the merchant and register trading
+
+```bash
+npx --prefix agent-cli tsx agent-cli/src/setup-v2.ts
+```
+
+Verify that both setup transactions succeed. The research cap is 5 XLM per payment and the trading cap is 10 XLM.
+
+### 5. Run the payment demo
 
 ```bash
 npm run demo
 ```
 
-### 4. Verify the MCP v2 Server (JSON-RPC 2.0 over `stdio` — 6 Tools)
+On a fresh vault, expect three successful transfers totaling **11 Testnet XLM** and a remaining balance of **39 XLM**. Look for HTTP 409 when the receipt is reused, then `MerchantNotAllowed`, `ExceedsTxLimit`, `AgentRevoked` and `VaultPaused` for the blocked scenarios. The final steps restore research and resume the vault. If interrupted, check the agent and vault status before retrying. Repeated runs consume the same budgets.
+
+### 6. Verify MCP
+
+The test client reads merchant addresses from its process environment. Load your own `.env` before starting it so the checks use your vault's merchants.
 
 ```bash
-npm run test:mcp
+node --env-file=.env --run=test:mcp
 ```
 
-Connect to **Claude Desktop** or **Cursor** (`mcpServers`):
+Expect seven checks covering initialization, discovery and five read or preview tools. The sixth tool, `pay_x402_endpoint`, can spend Testnet funds and is excluded from this smoke test.
+
+To connect a local MCP client such as Claude Desktop or Cursor, replace the absolute path below. Silent mode keeps npm's startup banner out of the JSON-RPC stream.
 
 ```json
 {
   "mcpServers": {
     "aegis402-stellar": {
       "command": "npm",
-      "args": ["run", "mcp"],
+      "args": ["--silent", "run", "mcp"],
       "cwd": "/ABSOLUTE/PATH/TO/aegis402-stellar"
     }
   }
@@ -163,12 +285,16 @@ Connect to **Claude Desktop** or **Cursor** (`mcpServers`):
 
 **Exposed MCP v2 Tools:** `get_vault_overview`, `list_agents`, `check_merchant`, `check_token`, `preflight_payment_check`, `pay_x402_endpoint`.
 
-### 5. Launch the Security Console v4 Locally
+### 7. Launch the local console
+
+The server listens on all network interfaces. Use a private development network and set `ADMIN_TOKEN` in `.env` to protect owner actions. The token does not disable agent payments.
 
 ```bash
 npm start
 # Open http://localhost:3000
 ```
+
+Check [local health](http://localhost:3000/health) for your new contract ID and `adminProtected: true` when a token is set. If the account lookup fails, confirm the owner and both agent accounts were funded on Testnet and that their keys match the deployment.
 
 ---
 
