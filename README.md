@@ -122,6 +122,7 @@ Giving an autonomous AI agent a standard Stellar private key is a blank check:
 * **On-Chain x402 Verifier with Anti-Replay:** `x402-server.ts` verifies real `transfer` events in `tx.ledger` (`asset`, `payTo`, `amount >= invoice`) and rejects reused `X-Payment-Tx` hashes with **HTTP 409 Conflict**.
 * **Dry-Run and public demo protection:** `POST /api/preflight` previews a payment. Owner operations on the hosted console require `ADMIN_TOKEN`. Visitors can still submit agent payments on Testnet within the vault's policies.
 * **Dual RPC Event Indexer:** Indexes both native `#[contractevent]` emissions (`PaymentApproved`, `AgentConfigured`, `VaultPauseToggled`, `AllowlistUpdated`) and XLM SAC transfers over Stellar RPC.
+* **Transfer history.** When the recent RPC window has no transfers, the dashboard requests `GET /api/history`. The server checks the latest 100 Horizon Testnet operations per configured owner, agent and approved demo merchant account. It keeps successful native XLM transfers involving this vault and deduplicates operations across accounts. The chart shows up to 18 transfers. **View transfers** opens the searchable list. This bounded sample can miss older transfers or other accounts. The dashboard labels partial results and caches successful queries for two minutes. Contract totals and recent Soroban events remain independent of this sample.
 
 ---
 

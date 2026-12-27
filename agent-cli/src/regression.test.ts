@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { evaluatePolicy } from "./preflight.js";
+import { historyReader, readHistory } from "../../dashboard/history.js";
 import { expectBlock, failureDetails, PolicyRejection, UnconfirmedPayment, verifyDelivery, withRestoration } from "./outcomes.js";
 
 const research = {
@@ -10,6 +11,43 @@ const research = {
   policy: { maxPerTxXlm: 5, remainingDailyBudgetXlm: 12, maxTxPerMinute: 2 },
   state: { txThisMinute: 0 },
 };
+
+const vault = "C" + "A".repeat(55);
+const merchant = "G" + "B".repeat(55);
+const payment = { asset_type: "native", type: "transfer", amount: "8.0000000", from: vault, to: merchant };
+const op = {
+  id: "27666306715201537", transaction_hash: "a".repeat(64), transaction_successful: true,
+  created_at: "2026-12-25T20:44:39Z", asset_balance_changes: [payment],
+};
+
+test("Horizon deduplicates participant records and retains distinct transfers per operation", async () => {
+  let calls = 0;
+  const history = historyReader(vault, ["owner", "merchant"], async () => {
+    calls++;
+    return Response.json({ _embedded: { records: [
+      { ...op, transaction_successful: false },
+      { ...op, asset_balance_changes: [payment, { ...payment, to: vault, from: merchant },
+        { ...payment, asset_type: "credit_alphanum4" }, { ...payment, amount: "0" },
+        { ...payment, from: merchant }, { ...payment, to: vault }] },
+    ] } });
+  });
+  const [data] = await Promise.all([history(), history()]);
+  await history();
+  assert.equal(calls, 2);
+  assert.deepEqual(data.items.map(t => [t.direction, t.amountXlm, t.ledger]),
+    [["OUT", 8, 6441564], ["IN", 8, 6441564]]);
+});
+
+test("partial, empty and unavailable Horizon history remain distinct", async () => {
+  const data = await readHistory(vault, ["one", "two"], async url =>
+    String(url).includes("/one/") ? Response.json({ _embedded: { records: [op] } }) : new Response(null, {status: 429}));
+  assert.equal(data.items.length, 1);
+  assert.equal(data.partial, true);
+  assert.equal(data.unavailable, false);
+  assert.equal((await readHistory(vault, ["one"], async () => { throw new Error("offline"); })).unavailable, true);
+  assert.deepEqual(await readHistory(vault, ["one"], async () => Response.json({ _embedded: { records: [] } })),
+    { items: [], partial: false, unavailable: false });
+});
 
 test("the dashboard links to the same Testnet receipts as the judge's guide", () => {
   const receipts = (file: string) => {

@@ -1,4 +1,5 @@
 import { evaluatePolicy } from "../agent-cli/src/preflight.js";
+import { historyReader } from "./history.js";
 import { failureDetails } from "../agent-cli/src/outcomes.js";
 import crypto from "crypto";
 import http from "http";
@@ -31,6 +32,10 @@ import {
 const WASM_HASH = "efcf12fdbdfdd1a926c8a0fad87fdcb6ba4a5e6922238ee74e178ab6d1ec3fa9";
 const ADMIN_TOKEN = (process.env.ADMIN_TOKEN || "").trim();
 const ADMIN_PROTECTED = Boolean(ADMIN_TOKEN);
+const getHistory = historyReader(AEGIS_CONTRACT_ID, [
+  ownerKeypair.publicKey(), agentKeypair.publicKey(), MERCHANT_OK_G,
+  ...(tradingKeypair ? [tradingKeypair.publicKey()] : []),
+]);
 
 const ARENA_RATE_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
 const ARENA_RATE_MAX = 12;
@@ -545,6 +550,16 @@ const httpServer = http.createServer(async (req, res) => {
     const html = fs.readFileSync(path.resolve("dashboard/public/index.html"), "utf8");
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
     res.end(html);
+    return;
+  }
+
+  if (req.method === "GET" && url === "/api/history") {
+    try {
+      const history = await getHistory();
+      sendJson(res, history.unavailable ? 503 : 200, history);
+    } catch {
+      sendJson(res, 503, { unavailable: true, items: [] });
+    }
     return;
   }
 
