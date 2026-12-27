@@ -1,3 +1,4 @@
+import { expectBlock, verifyDelivery, withRestoration } from "./outcomes.js";
 import {
   AEGIS_CONTRACT_ID,
   XLM_SAC_ID,
@@ -12,6 +13,7 @@ import { startX402Server } from "./x402-server.js";
 async function callX402(baseUrl: string, path: string, agentName: "research" | "trading") {
   const signer = agentName === "trading" && tradingKeypair ? tradingKeypair : agentKeypair;
   const r1 = await fetch(`${baseUrl}${path}`);
+  if (r1.status !== 402) throw new Error(`Expected HTTP 402, got ${r1.status}`);
   const challenge = (await r1.json()) as {
     payment: { payTo: string; amountStroops: string; asset?: string };
   };
@@ -21,15 +23,15 @@ async function callX402(baseUrl: string, path: string, agentName: "research" | "
     signer,
     challenge.payment.asset || XLM_SAC_ID
   );
-  const r2 = await fetch(`${baseUrl}${path}`, { headers: { "X-Payment-Tx": tx.hash } });
-  const body = await r2.json();
-  if (!r2.ok) {
-    throw new Error(`x402 verification failed (${r2.status}): ${JSON.stringify(body)}`);
+  const delivery = await verifyDelivery(baseUrl + path, tx.hash);
+  if (!delivery.resourceUnlocked) {
+    throw new Error(`Payment ${tx.hash} confirmed, delivery unverified (HTTP ${delivery.httpStatus}). Do not pay again.`);
   }
-  return { tx, body };
+  return { tx, body: delivery.response };
 }
 
 async function main() {
+  if (!tradingKeypair) throw new Error("TRADING_AGENT_SECRET is required for the six-scenario demo.");
   const { server: x402Srv, baseUrl } = await startX402Server(0);
   console.log(`\n🛡️  Aegis402 v2 — Live Multi-Agent Testnet Demo (with On-Chain x402 Anti-Replay)`);
   console.log(`📜 Contract: ${AEGIS_CONTRACT_ID}`);
@@ -50,58 +52,34 @@ async function main() {
     console.log(`   🛡️  REPLAY BLOCKED (HTTP 409 Conflict)`);
 
     console.log("\n2️⃣  [research] Prompt Injection attack (1 XLM → unapproved merchant)...");
-    try {
-      await callX402(baseUrl, "/api/malicious-drop", "research");
-      throw new Error("Should have been blocked");
-    } catch (e: any) {
-      console.log(`   🛡️  BLOCKED ON-CHAIN: ${e.message}`);
-    }
+    console.log(await expectBlock(() => callX402(baseUrl, "/api/malicious-drop", "research"), 4));
 
-    console.log("\n3️⃣  [research] Exceeds per-tx cap (8 XLM > 5 XLM research limit)...");
-    try {
-      await callX402(baseUrl, "/api/expensive-report", "research");
-      throw new Error("Should have been blocked");
-    } catch (e: any) {
-      console.log(`   🛡️  BLOCKED ON-CHAIN: ${e.message}`);
-    }
+    console.log("3. Research exceeds its 5 XLM per-payment cap");
+    console.log(await expectBlock(() => callX402(baseUrl, "/api/expensive-report", "research"), 5));
 
-    if (tradingKeypair) {
-      console.log("\n4️⃣  [trading] Multi-Agent Isolation: same 8 XLM endpoint (trading cap: 10 XLM)...");
-      const s4 = await callX402(baseUrl, "/api/expensive-report", "trading");
-      console.log(`   ✅ APPROVED for trading: ${s4.tx.explorerUrl}`);
+    console.log("4. Trading can purchase the same 8 XLM report");
+    console.log((await callX402(baseUrl, "/api/expensive-report", "trading")).tx.explorerUrl);
 
-      console.log("\n5️⃣  [Owner] Individual Revocation of 'research' (trading stays operational)...");
-      const revTx = await setAgentActive(new Uint8Array(agentKeypair.rawPublicKey()), false);
-      console.log(`   🔒 research revoked: ${revTx.explorerUrl}`);
+    console.log("5. Revoke research while trading remains active");
+    const research = new Uint8Array(agentKeypair.rawPublicKey());
+    await withRestoration(
+      () => setAgentActive(research, false),
+      async () => {
+        console.log(await expectBlock(() => callX402(baseUrl, "/api/micro-ping", "research"), 11));
+        console.log((await callX402(baseUrl, "/api/micro-ping", "trading")).tx.explorerUrl);
+      },
+      () => setAgentActive(research, true)
+    );
 
-      try {
-        await callX402(baseUrl, "/api/micro-ping", "research");
-        throw new Error("research should have failed");
-      } catch (e: any) {
-        console.log(`   🛡️  research BLOCKED: ${e.message}`);
-      }
-
-      const s5 = await callX402(baseUrl, "/api/micro-ping", "trading");
-      console.log(`   ✅ trading STILL OPERATIONAL (1 XLM): ${s5.tx.explorerUrl}`);
-
-      const resTx = await setAgentActive(new Uint8Array(agentKeypair.rawPublicKey()), true);
-      console.log(`   🔓 research reactivated: ${resTx.explorerUrl}`);
-    }
-
-    console.log("\n6️⃣  [Owner] Global Kill-Switch ON → total freeze → OFF...");
-    const pOn = await setVaultPaused(true);
-    console.log(`   🔴 Kill-Switch ON: ${pOn.explorerUrl}`);
-
-    try {
-      await callX402(baseUrl, "/api/micro-ping", tradingKeypair ? "trading" : "research");
-      throw new Error("Should have been blocked by Kill-Switch");
-    } catch (e: any) {
-      console.log(`   🛡️  BLOCKED BY KILL-SWITCH: ${e.message}`);
-    }
-
-    const pOff = await setVaultPaused(false);
-    console.log(`   🟢 Kill-Switch OFF: ${pOff.explorerUrl}\n`);
-    console.log("🏁 Demo v2 complete: all guardrails & x402 anti-replay verified on Stellar Testnet.");
+    console.log("6. Pause the vault and verify the trading payment is rejected");
+    await withRestoration(
+      () => setVaultPaused(true),
+      async () => {
+        console.log(await expectBlock(() => callX402(baseUrl, "/api/micro-ping", "trading"), 1));
+      },
+      () => setVaultPaused(false)
+    );
+    console.log("All six scenarios and HTTP 409 replay rejection verified. Vault resumed.");
   } finally {
     x402Srv.close();
   }

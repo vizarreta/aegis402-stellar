@@ -49,10 +49,11 @@ jobs:
         with:
           node-version: 24
       - name: Install dependencies
-        run: npm run setup
+        run: npm --prefix agent-cli ci
+      - name: Check policy previews and payment outcomes offline
+        run: npm test
       - name: Type-check all TypeScript sources
         run: |
-          npm --prefix agent-cli install --no-save typescript @types/node
           npx --prefix agent-cli tsc --noEmit \
             --target ES2022 --module NodeNext --moduleResolution NodeNext \
             --esModuleInterop --skipLibCheck \
@@ -60,5 +61,7 @@ jobs:
             agent-cli/src/aegis.ts \
             agent-cli/src/x402-server.ts \
             agent-cli/src/demo-x402.ts \
+            agent-cli/src/test-mcp.ts \
+            agent-cli/src/regression.test.ts \
             agent-cli/src/mcp-server.ts \
             dashboard/server.ts

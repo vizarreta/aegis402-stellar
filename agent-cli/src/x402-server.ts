@@ -216,6 +216,12 @@ export function startX402Server(port = 0): Promise<{ server: http.Server; baseUr
           return;
         }
 
+        // Another request may have consumed this receipt while RPC was pending.
+        if (consumedTxHashes.has(txHash)) {
+          res.writeHead(409, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "Receipt already consumed" }));
+          return;
+        }
         consumedTxHashes.add(txHash);
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(

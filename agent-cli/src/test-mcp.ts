@@ -1,97 +1,65 @@
-import { spawn } from "child_process";
-import readline from "readline";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import dotenv from "dotenv";
 
-const MERCHANT_OK =
-  process.env.MERCHANT_OK_G || "GAO32B5ZIZZTXA2FPEDSNRQGNOSJDJ27ZN7W2O3UBDD5ENU2IM2EKMSB";
-const MERCHANT_BAD =
-  process.env.MERCHANT_BAD_G || "GASGTUDB4D6DHITEZZTITTZICNVC6EWS7OHGTEU7SUBJGWUEIFY2KJ3R";
-const XLM_SAC =
-  process.env.XLM_SAC_ID || "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
+dotenv.config({ quiet: true });
+const { MERCHANT_OK_G, MERCHANT_BAD_G, XLM_SAC_ID, AEGIS_CONTRACT_ID } = process.env;
 
-const child = spawn("npx --prefix agent-cli tsx agent-cli/src/mcp-server.ts", {
-  shell: true,
-  stdio: ["pipe", "pipe", "inherit"],
-});
-
-const rl = readline.createInterface({ input: child.stdout });
-let step = 0;
-
-function send(msg: object) {
-  child.stdin.write(JSON.stringify(msg) + "\n");
+async function main() {
+  assert(MERCHANT_OK_G && MERCHANT_BAD_G && XLM_SAC_ID && AEGIS_CONTRACT_ID, "Configure the vault and merchants in .env");
+  const child = spawn(process.execPath, ["--require", require.resolve("tsx/cjs"), "agent-cli/src/mcp-server.ts"], {
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  let id = 0;
+  async function request(method: string, params: object = {}) {
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }) + "\n");
+    const timer = setTimeout(() => child.kill(), 45000);
+    try {
+      const line = await lines.next();
+      assert(!line.done, `MCP stopped or timed out on request ${id}`);
+      const msg = JSON.parse(line.value);
+      assert.equal(msg.jsonrpc, "2.0");
+      assert.equal(msg.id, id);
+      assert(!msg.error && msg.result && !msg.result.isError, `MCP request ${id} failed: ${line.value}`);
+      return msg.result;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  async function call(name: string, args = {}) {
+    const result = await request("tools/call", { name, arguments: args });
+    return JSON.parse(result.content[0].text);
+  }
+  try {
+    const init = await request("initialize");
+    assert.equal(init.serverInfo.name, "aegis402-stellar-mcp");
+    const names = (await request("tools/list")).tools.map((v: { name: string }) => v.name);
+    assert.deepEqual(names.sort(), ["check_merchant", "check_token", "get_vault_overview", "list_agents", "pay_x402_endpoint", "preflight_payment_check"]);
+    const vault = await call("get_vault_overview");
+    assert.equal(vault.contractId, AEGIS_CONTRACT_ID);
+    assert.equal(vault.network, "stellar-testnet");
+    assert.equal(vault.paused, false, "Expected an active demo vault");
+    assert(Number.isFinite(vault.balanceXlm) && vault.balanceXlm >= 0);
+    const fleet = await call("list_agents");
+    assert.equal(fleet.contractId, vault.contractId);
+    assert.equal(fleet.agents.length, vault.agentCount);
+    for (const label of ["research", "trading"]) {
+      assert(fleet.agents.some((a: any) => a.label === label && a.active === true && a.expired === false), label + " must be active");
+    }
+    const merchant = await call("check_merchant", { merchantAddress: MERCHANT_OK_G });
+    assert.deepEqual(merchant, { merchantAddress: MERCHANT_OK_G, allowed: true });
+    const token = await call("check_token", { tokenContractId: XLM_SAC_ID });
+    assert.deepEqual(token, { tokenContractId: XLM_SAC_ID, allowed: true });
+    const preview = await call("preflight_payment_check", { agent: "research", merchantAddress: MERCHANT_BAD_G, amountXlm: 1, tokenContractId: XLM_SAC_ID });
+    assert.equal(preview.wouldPass, false);
+    assert(preview.blockers.some((reason: string) => reason.includes("MerchantNotAllowed (#4)")));
+    console.log("7/7 MCP checks passed", { tools: names, contractId: vault.contractId, balance: vault.balanceXlm, blockers: preview.blockers });
+  } finally {
+    child.stdin.end();
+    child.kill();
+  }
 }
 
-rl.on("line", (line) => {
-  const res = JSON.parse(line);
-  if (step === 0) {
-    console.log("✅ [1/7] MCP Initialize OK:", res.result.serverInfo);
-    step = 1;
-    send({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
-  } else if (step === 1) {
-    console.log(
-      "✅ [2/7] MCP Tools v2 discovered:",
-      res.result.tools.map((t: any) => t.name).join(", ")
-    );
-    step = 2;
-    send({
-      jsonrpc: "2.0",
-      id: 3,
-      method: "tools/call",
-      params: { name: "get_vault_overview", arguments: {} },
-    });
-  } else if (step === 2) {
-    console.log("✅ [3/7] get_vault_overview:");
-    console.log(res.result.content[0].text);
-    step = 3;
-    send({
-      jsonrpc: "2.0",
-      id: 4,
-      method: "tools/call",
-      params: { name: "list_agents", arguments: {} },
-    });
-  } else if (step === 3) {
-    console.log("✅ [4/7] list_agents:");
-    console.log(res.result.content[0].text);
-    step = 4;
-    send({
-      jsonrpc: "2.0",
-      id: 5,
-      method: "tools/call",
-      params: { name: "check_merchant", arguments: { merchantAddress: MERCHANT_OK } },
-    });
-  } else if (step === 4) {
-    console.log("✅ [5/7] check_merchant (allowlisted):");
-    console.log(res.result.content[0].text);
-    step = 5;
-    send({
-      jsonrpc: "2.0",
-      id: 6,
-      method: "tools/call",
-      params: { name: "check_token", arguments: { tokenContractId: XLM_SAC } },
-    });
-  } else if (step === 5) {
-    console.log("✅ [6/7] check_token (XLM SAC):");
-    console.log(res.result.content[0].text);
-    step = 6;
-    send({
-      jsonrpc: "2.0",
-      id: 7,
-      method: "tools/call",
-      params: {
-        name: "preflight_payment_check",
-        arguments: {
-          agent: "research",
-          merchantAddress: MERCHANT_BAD,
-          amountXlm: 1,
-          tokenContractId: XLM_SAC,
-        },
-      },
-    });
-  } else if (step === 6) {
-    console.log("✅ [7/7] preflight_payment_check (prompt injection dry-run):");
-    console.log(res.result.content[0].text);
-    child.kill();
-    process.exit(0);
-  }
-});
-
-send({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
+main().catch((err) => { console.error(err.message); process.exitCode = 1; });

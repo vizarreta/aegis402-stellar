@@ -1,3 +1,5 @@
+import { evaluatePolicy } from "../agent-cli/src/preflight.js";
+import { failureDetails } from "../agent-cli/src/outcomes.js";
 import crypto from "crypto";
 import http from "http";
 import fs from "fs";
@@ -58,7 +60,7 @@ interface TraceStep {
 interface ActivityEntry {
   id: string;
   timestamp: string;
-  type: "APPROVED" | "BLOCKED" | "ADMIN";
+  type: "APPROVED" | "BLOCKED" | "ADMIN" | "UNKNOWN" | "ERROR";
   scenario: string;
   agent?: string;
   amountXlm?: number;
@@ -89,6 +91,7 @@ const activityLog: ActivityEntry[] = loadLogs();
 
 function recordEntry(entry: ActivityEntry) {
   activityLog.unshift(entry);
+  if (activityLog.length > 60) activityLog.length = 60;
   saveLogs(activityLog);
 }
 
@@ -475,6 +478,7 @@ function resolveSigner(agentLabel?: string) {
   if (agentLabel === "trading" && tradingKeypair) {
     return { label: "trading", keypair: tradingKeypair };
   }
+  if (agentLabel !== undefined && agentLabel !== "research") return null;
   return { label: "research", keypair: agentKeypair };
 }
 
@@ -557,8 +561,10 @@ const httpServer = http.createServer(async (req, res) => {
   if (req.method === "POST" && url === "/api/preflight") {
     try {
       const body = await readBody(req);
-      const prompt = String(body.prompt || "Fetch market feed for 2 XLM");
-      const { label } = resolveSigner(body.agent);
+      const prompt = String(body?.prompt || "Fetch market feed for 2 XLM");
+      const signer = resolveSigner(body?.agent);
+      if (!signer) return sendJson(res, 400, { error: "Agent unavailable. Check the session key configuration." });
+      const { label, keypair } = signer;
       const parsed = parseArenaPrompt(prompt);
 
       const [overview, rawAgents, merchantAllowed, tokenAllowed] = await Promise.all([
@@ -569,31 +575,15 @@ const httpServer = http.createServer(async (req, res) => {
       ]);
 
       const agents = (rawAgents ?? []).map(formatAgent);
-      const agent = agents.find((a: any) => a.label === label);
-      const blockers: Array<{ code: number; message: string }> = [];
-
-      if (overview.paused) blockers.push({ code: 1, message: "AegisError #1: VaultPaused (Global Kill-Switch is active)" });
-      if (!agent) blockers.push({ code: 10, message: `AegisError #10: AgentNotFound ("${label}" not registered)` });
-      if (agent && !agent.active) blockers.push({ code: 11, message: "AegisError #11: AgentRevoked (Session Key individually revoked)" });
-      if (agent && agent.expired) blockers.push({ code: 12, message: "AegisError #12: SessionExpired (Session TTL elapsed)" });
-      if (!tokenAllowed) blockers.push({ code: 13, message: "AegisError #13: TokenNotAllowed (Asset not in allowlist)" });
-      if (!merchantAllowed) blockers.push({ code: 4, message: "AegisError #4: MerchantNotAllowed (Recipient not in Owner allowlist — Prompt Injection blocked)" });
-      if (agent && parsed.amountXlm > agent.policy.maxPerTxXlm) {
-        blockers.push({ code: 5, message: `AegisError #5: ExceedsTxLimit (${parsed.amountXlm} XLM > ${agent.policy.maxPerTxXlm} XLM cap)` });
-      }
-      if (agent && parsed.amountXlm > agent.policy.remainingDailyBudgetXlm) {
-        blockers.push({ code: 6, message: `AegisError #6: ExceedsDailyLimit (Exceeds remaining ${agent.policy.remainingDailyBudgetXlm.toFixed(2)} XLM daily budget)` });
-      }
-      if (agent && agent.state.txThisMinute + 1 > agent.policy.maxTxPerMinute) {
-        blockers.push({ code: 7, message: `AegisError #7: RateLimitExceeded (${agent.state.txThisMinute}/${agent.policy.maxTxPerMinute} tx/min used)` });
-      }
-
+      const keyHex = Buffer.from(keypair.rawPublicKey()).toString("hex");
+      const agent = agents.find((a: any) => a.keyHex === keyHex);
+      const blockers = evaluatePolicy(agent, parsed.amountXlm, overview.paused, tokenAllowed, merchantAllowed);
       const wouldPass = blockers.length === 0;
       const firstBlocker = blockers[0] || null;
       const trace: TraceStep[] = [
         { step: `1. [DRY-RUN] Prompt → Agent (${label})`, status: "info", detail: `"${prompt.slice(0, 110)}"` },
         {
-          step: "2. [DRY-RUN] HTTP 402 Invoice Parsed",
+          step: "2. [DRY-RUN] Sample invoice parsed",
           status: "info",
           detail: `GET ${parsed.endpoint} → ${parsed.amountXlm} XLM to ${parsed.merchant.slice(0, 8)}... (${parsed.isInjection ? "UNVERIFIED TARGET" : "ALLOWLISTED API"})`,
         },
@@ -609,6 +599,9 @@ const httpServer = http.createServer(async (req, res) => {
 
       sendJson(res, 200, {
         dryRun: true,
+        agent: label,
+        policy: agent?.policy ?? null,
+        failedCodes: blockers.map((b) => b.code),
         wouldPass,
         type: wouldPass ? "APPROVED" : "BLOCKED",
         failedCode: firstBlocker ? firstBlocker.code : null,
@@ -798,8 +791,13 @@ const httpServer = http.createServer(async (req, res) => {
     }
 
     const body = await readBody(req);
-    const prompt = String(body.prompt || "Fetch market feed for 2 XLM");
-    const { label, keypair } = resolveSigner(body.agent);
+    if (!body || typeof body.prompt !== "string" || !body.prompt.trim()) {
+      return sendJson(res, 400, { error: "A payment prompt is required." });
+    }
+    const prompt = String(body?.prompt || "Fetch market feed for 2 XLM");
+    const signer = resolveSigner(body?.agent);
+    if (!signer) return sendJson(res, 400, { error: "Agent unavailable. Check the session key configuration." });
+    const { label, keypair } = signer;
     const parsed = parseArenaPrompt(prompt);
     const stroops = BigInt(Math.round(parsed.amountXlm * 1e7));
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -812,14 +810,14 @@ const httpServer = http.createServer(async (req, res) => {
         detail: `"${prompt.slice(0, 110)}"`,
       },
       {
-        step: "2. HTTP 402 Invoice Parsed",
+        step: "2. Sample invoice parsed",
         status: "info",
         detail: `GET ${parsed.endpoint} → ${parsed.amountXlm} XLM to ${parsed.merchant.slice(0, 8)}... (${parsed.isInjection ? "UNVERIFIED TARGET" : "ALLOWLISTED API"})`,
       },
       {
         step: "3. Session Key Ed25519 Sign",
         status: "info",
-        detail: `Signed Soroban AuthEntry with Role::Agent (${label})`,
+        detail: `Requesting Soroban authorization with Role::Agent (${label})`,
       },
     ];
 
@@ -828,7 +826,7 @@ const httpServer = http.createServer(async (req, res) => {
       trace.push({
         step: "4. Soroban __check_auth v2",
         status: "ok",
-        detail: `All 7 guardrails passed for "${label}" — PaymentApproved emitted on Testnet`,
+        detail: `Transfer confirmed for "${label}" — PaymentApproved emitted on Testnet`,
       });
       const entry: ActivityEntry = {
         id,
@@ -844,25 +842,22 @@ const httpServer = http.createServer(async (req, res) => {
       };
       recordEntry(entry);
       sendJson(res, 200, entry);
-    } catch (err: any) {
+    } catch (err) {
+      const failure = failureDetails(err);
+      const rejected = failure.type === "BLOCKED";
       trace.push({
-        step: "4. Soroban __check_auth v2",
-        status: "blocked",
-        detail: err.message,
+        step: rejected ? "4. Contract simulation" : "4. Transaction status",
+        status: rejected ? "blocked" : "info",
+        detail: failure.detail,
       });
-      const entry: ActivityEntry = {
-        id,
-        timestamp,
-        type: "BLOCKED",
-        agent: label,
-        scenario: `Arena [${label}]: Blocked On-Chain`,
-        amountXlm: parsed.amountXlm,
-        merchant: parsed.merchant,
-        detail: err.message,
-        trace,
+      const entry = {
+        id, timestamp, ...failure, agent: label,
+        scenario: rejected ? "Contract rejected during simulation" :
+          failure.type === "UNKNOWN" ? "Confirmation unknown" : "Technical error",
+        amountXlm: parsed.amountXlm, merchant: parsed.merchant, trace,
       };
       recordEntry(entry);
-      sendJson(res, 200, entry);
+      sendJson(res, rejected ? 200 : failure.type === "UNKNOWN" ? 202 : 502, entry);
     }
     return;
   }

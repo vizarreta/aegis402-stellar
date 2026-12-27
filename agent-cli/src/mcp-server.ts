@@ -1,3 +1,5 @@
+import { evaluatePolicy } from "./preflight.js";
+import { failureDetails, verifyDelivery } from "./outcomes.js";
 import readline from "readline";
 import {
   Address,
@@ -235,24 +237,16 @@ async function handleToolCall(name: string, args: Record<string, any>) {
     ]);
 
     const agents = (rawAgents ?? []).map(formatAgent);
-    const agent = agents.find((a: any) => a.label === label);
-    const blockers: string[] = [];
-
-    if (overview.paused) blockers.push("VaultPaused (#1): Global Kill-Switch is active");
-    if (!agent) blockers.push(`AgentNotFound (#10): No session key labeled "${label}"`);
-    if (agent && !agent.active) blockers.push("AgentRevoked (#11): Agent is revoked");
-    if (agent && agent.expired) blockers.push("SessionExpired (#12): Session key expired");
-    if (!tokenAllowed) blockers.push("TokenNotAllowed (#13): Token not in allowlist");
-    if (!merchantAllowed) blockers.push("MerchantNotAllowed (#4): Merchant not in allowlist");
-    if (agent && amountXlm > agent.policy.maxPerTxXlm) {
-      blockers.push(`ExceedsTxLimit (#5): ${amountXlm} XLM exceeds ${agent.policy.maxPerTxXlm} XLM cap`);
-    }
-    if (agent && amountXlm > agent.policy.remainingDailyBudgetXlm) {
-      blockers.push(`ExceedsDailyLimit (#6): Exceeds remaining ${agent.policy.remainingDailyBudgetXlm.toFixed(2)} XLM daily budget`);
-    }
-    if (agent && agent.state.txThisMinute + 1 > agent.policy.maxTxPerMinute) {
-      blockers.push(`RateLimitExceeded (#7): ${agent.state.txThisMinute}/${agent.policy.maxTxPerMinute} tx/min used`);
-    }
+    // A local signer must preview the same policy that will authorize its payment.
+    const signer = label === "research" ? agentKeypair : label === "trading" ? tradingKeypair : undefined;
+    const keyHex = signer && Buffer.from(signer.rawPublicKey()).toString("hex");
+    const candidates = agents.filter((a: ReturnType<typeof formatAgent>) =>
+      keyHex ? a.keyHex === keyHex : a.label === label
+    );
+    if (candidates.length > 1) throw new Error("Multiple session keys have this label. Choose a unique agent.");
+    const agent = candidates[0];
+    const blockers = evaluatePolicy(agent, amountXlm, overview.paused, tokenAllowed, merchantAllowed)
+      .map(({ message }) => message);
 
     return {
       wouldPass: blockers.length === 0,
@@ -286,20 +280,16 @@ async function handleToolCall(name: string, args: Record<string, any>) {
       asset || XLM_SAC_ID
     );
 
-    const res2 = await fetch(url, {
-      headers: { "X-Payment-Tx": payment.hash },
-    });
-    const unlocked = await res2.json();
-
+    const delivery = await verifyDelivery(url, payment.hash);
     return {
-      settled: true,
+      ...delivery,
       agent: agentName,
       description,
       amountXlm: Number(amountStroops) / 1e7,
       payTo,
       txHash: payment.hash,
       explorerUrl: payment.explorerUrl,
-      response: unlocked,
+      ...(!delivery.resourceUnlocked && { warning: "Payment confirmed. Delivery unverified. Do not pay again." }),
     };
   }
 
@@ -345,11 +335,15 @@ rl.on("line", async (line) => {
         const result = await handleToolCall(params?.name, params?.arguments || {});
         sendResponse(id, {
           content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
-          isError: false,
+          isError: "resourceUnlocked" in result && !result.resourceUnlocked,
         });
       } catch (err: any) {
+        const failure = failureDetails(err);
         sendResponse(id, {
-          content: [{ type: "text", text: JSON.stringify({ blocked: true, error: err.message }, null, 2) }],
+          content: [{ type: "text", text: JSON.stringify({
+            ...failure, blocked: failure.type === "BLOCKED", error: err.message,
+            ...(failure.type === "UNKNOWN" && { retryPayment: false }),
+          }, null, 2) }],
           isError: true,
         });
       }

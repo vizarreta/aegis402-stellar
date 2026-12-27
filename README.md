@@ -14,11 +14,12 @@
 
 ## Judge's guide
 
-**Can two agents buy the same report from one treasury under different rules?** Try the [Attack Arena](https://aegis402-stellar.onrender.com/#arena) on Stellar Testnet. No wallet, API key or installation is needed for these checks.
+**Can two agents buy the same report from one treasury under different rules?** Open the console and choose **Start Guided Demo** on Stellar Testnet. No wallet, API key or installation is needed for these checks.
 
 1. Wait for the console to sync. If the free instance is waking up, allow about a minute. Check [service health](https://aegis402-stellar.onrender.com/health) for `ok: true` and `adminProtected: true`.
-2. Select each preset below. Selection starts a **Dry-Run (0 Gas)**. Leave **Sign & Execute On-Chain** untouched to avoid spending shared Testnet funds.
-3. Compare the preview with the [recorded transactions](#stellar-proof). In the [RPC Indexer](https://aegis402-stellar.onrender.com/#indexer), inspect recent contract events alongside XLM transfers. Older transactions may fall outside the indexer's recent ledger window.
+2. **Guided Demo** (`#guide`) checks four requests against current Testnet policies. Compare the same 8 XLM purchase under research and trading. The guide never signs a transaction. An unavailable result means the check could not be completed.
+3. To inspect one request, open [Attack Arena](https://aegis402-stellar.onrender.com/#arena) and select a preset. This starts a **Dry-Run (0 Gas)**. Changing the prompt clears the previous result. Leave **Sign & Execute On-Chain** untouched to avoid spending shared Testnet funds.
+4. Open **Evidence** (`#evidence`) to inspect the 11 [recorded transactions](#stellar-proof) from the public vault. These historical receipts are independent of your previews. In the [RPC Indexer](https://aegis402-stellar.onrender.com/#indexer), inspect recent contract events alongside XLM transfers. Older transactions may fall outside the indexer's recent ledger window.
 
 | Arena preset | Expected preview | What it demonstrates |
 |---|---|---|
@@ -30,6 +31,10 @@
 These examples assume active sessions, available budgets and no rate limit or global pause. Check the [fleet overview](https://aegis402-stellar.onrender.com/#overview) if a shared limit has been reached. For a repeatable payment and replay test, [run your own vault](#how-to-run).
 
 ## 📸 Live Console Preview
+
+The guided comparison below was captured with a separate Testnet vault. The remaining screenshots show the hosted console.
+
+![Guided preview of four purchases, including the same 8 XLM report under two policies](docs/screenshots/guided-demo.jpg)
 
 The research agent's requested payment is within its budget, but the destination fails the merchant check.
 
@@ -139,7 +144,7 @@ aegis402-stellar/
 ├── contracts/aegis-account/   # Soroban v2 Smart Account (__check_auth + 11 unit tests, zero unsafe)
 ├── agent-cli/                 # Soroban Auth v2 signer, x402 anti-replay verifier, 6-scenario demo & MCP v2 server
 ├── dashboard/                 # v4 Obsidian Command Console, 7-Guardrail Matrix, Dry-Run & Dual RPC Indexer
-├── docs/screenshots/          # Live production console screenshots
+├── docs/screenshots/          # Hosted console and isolated Testnet demo screenshots
 ├── scripts/                   # deploy-testnet-v2.sh (+ legacy/deploy-testnet-v1.sh)
 └── render.yaml                # One-click Render Blueprint deployment
 ```
@@ -167,12 +172,13 @@ git clone https://github.com/vizarreta/aegis402-stellar.git
 cd aegis402-stellar
 rustup target add wasm32v1-none
 npm run setup
+npm test
 cargo test --locked
 stellar contract build
 test -s target/wasm32v1-none/release/aegis_account.wasm
 ```
 
-The Rust suite covers 11 scenarios. Stop here if you only want to test the contract locally. The remaining steps require network access to Stellar Testnet and Friendbot.
+`npm test` runs offline regression checks for policy boundaries, failed requests, state restoration and merchant delivery. The Rust suite covers 11 scenarios. Stop here if you only want to test the contract locally. The remaining steps require network access to Stellar Testnet and Friendbot.
 
 ### 2. Create dedicated Testnet identities
 
@@ -261,13 +267,15 @@ On a fresh vault, expect three successful transfers totaling **11 Testnet XLM** 
 
 ### 6. Verify MCP
 
-The test client reads merchant addresses from its process environment. Load your own `.env` before starting it so the checks use your vault's merchants.
+The test client loads the root `.env` and expects an active vault with both agents enabled.
 
 ```bash
-node --env-file=.env --run=test:mcp
+npm run test:mcp
 ```
 
 Expect seven checks covering initialization, discovery and five read or preview tools. The sixth tool, `pay_x402_endpoint`, can spend Testnet funds and is excluded from this smoke test.
+
+For the bundled merchant, delivery requires a successful HTTP response with `unlocked: true`, `verifiedOnChain: true` and the matching transaction hash. If MCP reports `paymentSettled: true` and `resourceUnlocked: false`, follow up with the merchant using the existing receipt. Do not pay again. If confirmation times out, check the hash on Testnet before retrying.
 
 To connect a local MCP client such as Claude Desktop or Cursor, replace the absolute path below. Silent mode keeps npm's startup banner out of the JSON-RPC stream.
 

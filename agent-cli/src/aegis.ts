@@ -1,3 +1,4 @@
+import { PolicyRejection, UnconfirmedPayment } from "./outcomes.js";
 import {
   Address,
   Contract,
@@ -20,9 +21,9 @@ const envCandidates = [
 ];
 const envPath = envCandidates.find((p) => fs.existsSync(p));
 if (envPath) {
-  dotenv.config({ path: envPath });
+  dotenv.config({ path: envPath, quiet: true });
 } else {
-  dotenv.config();
+  dotenv.config({ quiet: true });
 }
 
 export const RPC_URL = process.env.STELLAR_RPC_URL || "https://soroban-testnet.stellar.org";
@@ -75,6 +76,14 @@ export function decodeAegisError(errorMsg: string, events: any[] = []): string {
     }
   }
   return errorMsg;
+}
+
+function simulationFailure(message: string, events: any[] = []) {
+  const detail = decodeAegisError(message, events);
+  const code = Number(/^AegisError #(\d+):/.exec(detail)?.[1]);
+  return [1, 3, 4, 5, 6, 7, 10, 11, 12, 13].includes(code)
+    ? new PolicyRejection(code, detail)
+    : new Error(detail);
 }
 
 function buildAuthSignatureScVal(
@@ -140,7 +149,7 @@ export async function invokeWithAegisAuth(params: {
 
   const sim1 = await server.simulateTransaction(tx1);
   if (rpc.Api.isSimulationError(sim1) || !sim1.result) {
-    throw new Error(decodeAegisError(rpc.Api.isSimulationError(sim1) ? sim1.error : "Simulación vacía"));
+    throw simulationFailure(rpc.Api.isSimulationError(sim1) ? sim1.error : "Simulación vacía");
   }
 
   const expirationLedger = sim1.latestLedger + 100;
@@ -199,30 +208,33 @@ export async function invokeWithAegisAuth(params: {
 
   const sim2 = await server.simulateTransaction(tx2);
   if (rpc.Api.isSimulationError(sim2)) {
-    throw new Error(decodeAegisError(sim2.error, sim2.events ?? []));
+    throw simulationFailure(sim2.error, sim2.events ?? []);
   }
 
   const prepared = rpc.assembleTransaction(tx2, sim2).build();
   prepared.sign(feePayer);
 
-  const sendRes = await server.sendTransaction(prepared);
+  const sendRes = await server.sendTransaction(prepared).catch((err) => {
+    throw new UnconfirmedPayment(Buffer.from(prepared.hash()).toString("hex"), err);
+  });
   if (sendRes.status === "ERROR") {
     throw new Error(`Error enviando tx: ${JSON.stringify(sendRes.errorResult)}`);
   }
 
   const MAX_POLL_ATTEMPTS = 30;
   const POLL_INTERVAL_MS = 2000;
-  let txStatus = await server.getTransaction(sendRes.hash);
+  const poll = () => server.getTransaction(sendRes.hash).catch((err) => {
+    throw new UnconfirmedPayment(sendRes.hash, err);
+  });
+  let txStatus = await poll();
   let attempts = 0;
   while (txStatus.status === rpc.Api.GetTransactionStatus.NOT_FOUND) {
     attempts += 1;
     if (attempts >= MAX_POLL_ATTEMPTS) {
-      throw new Error(
-        `Transaction confirmation timeout after ${MAX_POLL_ATTEMPTS * (POLL_INTERVAL_MS / 1000)}s: ${sendRes.hash}`
-      );
+      throw new UnconfirmedPayment(sendRes.hash, "Polling timeout");
     }
     await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));
-    txStatus = await server.getTransaction(sendRes.hash);
+    txStatus = await poll();
   }
 
   if (txStatus.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
