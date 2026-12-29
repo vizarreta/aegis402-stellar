@@ -553,6 +553,30 @@ const httpServer = http.createServer(async (req, res) => {
     return;
   }
 
+  if (req.method === "GET" && url.startsWith("/assets/")) {
+    const assetName = url.slice("/assets/".length);
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,120}$/.test(assetName)) {
+      sendJson(res, 400, { error: "Invalid asset path" });
+      return;
+    }
+    const assetPath = path.resolve("dashboard/public/assets", assetName);
+    if (path.dirname(assetPath) !== path.resolve("dashboard/public/assets")) {
+      sendJson(res, 400, { error: "Invalid asset path" });
+      return;
+    }
+    const contentTypes: Record<string, string> = {
+      ".webp": "image/webp", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".svg": "image/svg+xml",
+    };
+    const contentType = contentTypes[path.extname(assetName).toLowerCase()];
+    if (!contentType || !fs.existsSync(assetPath) || !fs.statSync(assetPath).isFile()) {
+      sendJson(res, 404, { error: "Asset not found" });
+      return;
+    }
+    res.writeHead(200, { "Content-Type": contentType, "Cache-Control": "public, max-age=86400", "X-Content-Type-Options": "nosniff" });
+    res.end(fs.readFileSync(assetPath));
+    return;
+  }
+
   if (req.method === "GET" && url === "/api/history") {
     try {
       const history = await getHistory();
